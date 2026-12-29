@@ -238,6 +238,10 @@ class SDLJoystickHandler {
                 SDLJoystick joystick = getJoystick(device_id);
                 if (joystick == null) {
                     InputDevice joystickDevice = InputDevice.getDevice(device_id);
+                    // Local patch: the controller can disconnect between isDeviceSDLJoystick() and here.
+                    if (joystickDevice == null) {
+                        continue;
+                    }
                     joystick = new SDLJoystick();
                     joystick.device_id = device_id;
                     joystick.name = joystickDevice.getName();
