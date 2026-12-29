@@ -136,6 +136,6 @@ void DoSDLMaintenance(void)
 		gDebugTextLastUpdatedAt = 0;
 		QD3D_UpdateDebugTextMesh(NULL);
 
-		glPolygonMode(GL_FRONT_AND_BACK, gDebugMode == DEBUG_MODE_WIREFRAME? GL_LINE: GL_FILL);
+		Render_SetWireframe(gDebugMode == DEBUG_MODE_WIREFRAME);
 	}
 }

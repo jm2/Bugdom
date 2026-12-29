@@ -1,6 +1,21 @@
 // RENDERER.C
 // (C)2021 Iliyas Jorio
+// Shader-based OpenGL ES 3.0 / OpenGL 3.3 core port: (C)2026 Bugdom port contributors
 // This file is part of Bugdom. https://github.com/jorio/bugdom
+//
+// This renderer used to drive the OpenGL 1.x/2.x fixed-function pipeline. It now
+// emulates exactly the subset of that pipeline Bugdom relies on with a pair of
+// GLSL programs, so the same code runs on desktop OpenGL 3.3 core (4.1 on macOS),
+// OpenGL ES 3.0 (Android, Apple TV) and ANGLE-on-Metal (iOS):
+//
+//  - up to MAX_FILL_LIGHTS directional lights + scene ambient, GL_COLOR_MATERIAL
+//    (AMBIENT_AND_DIFFUSE) and GL_NORMALIZE;
+//  - linear eye-plane fog;
+//  - GL_MODULATE texturing and alpha test (GL_GREATER 0.4999);
+//  - the projection/modelview matrix stacks, kept on the CPU.
+//
+// Vertex data still lives in client memory (TQ3TriMeshData); it is streamed into
+// a ring of VBO/IBO space at draw time.
 
 
 /****************************/
@@ -8,9 +23,13 @@
 /****************************/
 
 #include "game.h"
+#include "renderer_math.h"
 #include <SDL3/SDL.h>
-#include <SDL3/SDL_opengl.h>
 #include <QD3D.h>
+
+#if defined(BUGDOM_IOS_ANGLE)
+#include "gl_context_angle.h"
+#endif
 
 
 #pragma mark -
@@ -22,23 +41,14 @@
 typedef struct RendererState
 {
 	GLuint		boundTexture;
-	bool		hasClientState_GL_TEXTURE_COORD_ARRAY;
-	bool		hasClientState_GL_VERTEX_ARRAY;
-	bool		hasClientState_GL_COLOR_ARRAY;
-	bool		hasClientState_GL_NORMAL_ARRAY;
-	bool		hasState_GL_NORMALIZE;
-	bool		hasState_GL_CULL_FACE;
-	bool		hasState_GL_ALPHA_TEST;
-	bool		hasState_GL_DEPTH_TEST;
-	bool		hasState_GL_COLOR_MATERIAL;
-	bool		hasState_GL_TEXTURE_2D;
-	bool		hasState_GL_BLEND;
-	bool		hasState_GL_LIGHTING;
-	bool		hasState_GL_FOG;
-	bool		hasFlag_glDepthMask;
+	bool		cullFace;
+	GLenum		cullFaceMode;
+	bool		blend;
 	bool		blendFuncIsAdditive;
+	bool		depthMask;
+	GLenum		depthFunc;
+	GLboolean	colorMask;
 	bool		sceneHasFog;
-	GLboolean	wantColorMask;
 	const TQ3Matrix4x4*	currentTransform;
 } RendererState;
 
@@ -58,8 +68,6 @@ static MeshQueueEntry*		gMeshQueuePtrs[MESHQUEUE_MAX_SIZE];
 static int					gMeshQueueSize = 0;
 static bool					gFrameStarted = false;
 
-static float				gBackupVertexColors[4*65536];
-
 static int DrawOrderComparator(void const* a_void, void const* b_void);
 
 static void BeginDepthPass(const MeshQueueEntry* entry);
@@ -67,6 +75,9 @@ static void BeginShadingPass(const MeshQueueEntry* entry);
 static void PrepareOpaqueShading(const MeshQueueEntry* entry);
 static void PrepareAlphaShading(const MeshQueueEntry* entry);
 static void SendGeometry(const MeshQueueEntry* entry);
+
+static void Render_InitGLResources(void);
+static void Render_DisposeGLResources(void);
 
 
 #pragma mark -
@@ -117,15 +128,230 @@ const RenderModifiers kDefaultRenderMods_Pillarbox =
 	.drawOrder = kDrawOrder_DebugUI
 };
 
+// Alpha test reference value (glAlphaFunc(GL_GREATER, 0.4999f) in the fixed-function renderer)
+#define ALPHA_TEST_REF		"0.4999"
+
+#define MATRIX_STACK_DEPTH	4
+
+#define INITIAL_STREAM_VBO_BYTES	(4 * 1024 * 1024)
+#define INITIAL_STREAM_IBO_BYTES	(1 * 1024 * 1024)
+#define STREAM_ALIGNMENT			16
+
+#define DEBUG_LINES_MAX_VERTICES	8192
+
+enum
+{
+	kAttrib_Position	= 0,
+	kAttrib_Normal		= 1,
+	kAttrib_TexCoord	= 2,
+	kAttrib_Color		= 3,
+	kNumAttribs
+};
+
+enum
+{
+	kShader_Opaque,			// no discard: keeps early-Z on tile-based mobile GPUs
+	kShader_AlphaTest,
+	kNumShaders
+};
+
+#pragma mark -
+
+/****************************/
+/*    SHADERS               */
+/****************************/
+
+#if BUGDOM_GLES3
+#define SHADER_HEADER "#version 300 es\nprecision highp float;\nprecision highp int;\n"
+#else
+#define SHADER_HEADER "#version 330 core\n"
+#endif
+
+#define STRINGIFY_(x) #x
+#define STRINGIFY(x) STRINGIFY_(x)
+
+static const char* const kVertexShaderSource =
+	"#define MAX_LIGHTS " STRINGIFY(MAX_FILL_LIGHTS) "\n"
+	"layout(location = 0) in vec3 aPosition;\n"
+	"layout(location = 1) in vec3 aNormal;\n"
+	"layout(location = 2) in vec2 aTexCoord;\n"
+	"layout(location = 3) in vec4 aColor;\n"
+	"uniform mat4 uModelView;\n"
+	"uniform mat4 uProjection;\n"
+	"uniform mat3 uNormalMatrix;\n"
+	"uniform int uLighting;\n"
+	"uniform int uUseVertexColor;\n"
+	"uniform vec4 uCurrentColor;\n"
+	"uniform vec4 uVertexColorMultiplier;\n"
+	"uniform vec3 uSceneAmbient;\n"
+	"uniform int uNumLights;\n"
+	"uniform vec3 uLightDirEye[MAX_LIGHTS];\n"
+	"uniform vec3 uLightDiffuse[MAX_LIGHTS];\n"
+	"out vec4 vColor;\n"
+	"out vec2 vTexCoord;\n"
+	"out float vFogDepth;\n"
+	"void main()\n"
+	"{\n"
+	"	vec4 eyePos = uModelView * vec4(aPosition, 1.0);\n"
+	"	gl_Position = uProjection * eyePos;\n"
+	"	vFogDepth = abs(eyePos.z);\n"				// GL_EYE_PLANE_ABSOLUTE fog distance
+	"	vTexCoord = aTexCoord;\n"
+	"	vec4 baseColor = (uUseVertexColor != 0) ? aColor * uVertexColorMultiplier : uCurrentColor;\n"
+	"	if (uLighting != 0)\n"
+	"	{\n"
+	"		vec3 n = uNormalMatrix * aNormal;\n"
+	"		float lenSq = dot(n, n);\n"
+	"		if (lenSq > 0.0) n *= inversesqrt(lenSq);\n"		// GL_NORMALIZE
+	"		vec3 light = uSceneAmbient;\n"
+	"		for (int i = 0; i < MAX_LIGHTS; i++)\n"
+	"		{\n"
+	"			if (i < uNumLights)\n"
+	"				light += uLightDiffuse[i] * max(dot(n, uLightDirEye[i]), 0.0);\n"
+	"		}\n"
+	"		vColor = vec4(clamp(baseColor.rgb * light, 0.0, 1.0), clamp(baseColor.a, 0.0, 1.0));\n"
+	"	}\n"
+	"	else\n"
+	"	{\n"
+	"		vColor = clamp(baseColor, 0.0, 1.0);\n"
+	"	}\n"
+	"}\n";
+
+static const char* const kFragmentShaderSource =
+	"in vec4 vColor;\n"
+	"in vec2 vTexCoord;\n"
+	"in float vFogDepth;\n"
+	"uniform sampler2D uTexture;\n"
+	"uniform int uTextured;\n"
+	"uniform int uFog;\n"
+	"uniform vec2 uFogRange;\n"				// x = start, y = 1/(end-start)
+	"uniform vec3 uFogColor;\n"
+	"out vec4 oFragColor;\n"
+	"void main()\n"
+	"{\n"
+	"	vec4 color = vColor;\n"
+	"	if (uTextured != 0)\n"
+	"		color *= texture(uTexture, vTexCoord);\n"		// GL_MODULATE
+	"	if (uFog != 0)\n"
+	"	{\n"
+	"		float f = clamp(1.0 - (vFogDepth - uFogRange.x) * uFogRange.y, 0.0, 1.0);\n"
+	"		color.rgb = mix(uFogColor, color.rgb, f);\n"
+	"	}\n"
+	"#if ALPHA_TEST\n"
+	"	if (!(color.a > " ALPHA_TEST_REF ")) discard;\n"
+	"#endif\n"
+	"	oFragColor = color;\n"
+	"}\n";
+
 #pragma mark -
 
 /****************************/
 /*    VARIABLES             */
 /****************************/
 
+typedef struct ShaderProgram
+{
+	GLuint		program;
+
+	GLint		uModelView;
+	GLint		uProjection;
+	GLint		uNormalMatrix;
+	GLint		uLighting;
+	GLint		uUseVertexColor;
+	GLint		uCurrentColor;
+	GLint		uVertexColorMultiplier;
+	GLint		uSceneAmbient;
+	GLint		uNumLights;
+	GLint		uLightDirEye;
+	GLint		uLightDiffuse;
+	GLint		uTexture;
+	GLint		uTextured;
+	GLint		uFog;
+	GLint		uFogRange;
+	GLint		uFogColor;
+
+	// Uniform values last uploaded to this program (-1 / NaN-free sentinels force first upload)
+	uint32_t	projectionGen;
+	uint32_t	modelViewGen;
+	uint32_t	normalMatrixGen;
+	uint32_t	lightsGen;
+	uint32_t	fogGen;
+	int			lighting;
+	int			useVertexColor;
+	int			textured;
+	int			fog;
+	float		currentColor[4];
+	float		vertexColorMultiplier[4];
+} ShaderProgram;
+
+// What the next draw call wants. Uploaded lazily to whichever program is bound.
+typedef struct ShadingRequest
+{
+	bool		alphaTest;
+	int			lighting;
+	int			useVertexColor;
+	int			textured;
+	int			fog;
+	float		currentColor[4];
+	float		vertexColorMultiplier[4];
+} ShadingRequest;
+
 static SDL_GLContext gGLContext = NULL;
+static bool gGLResourcesReady = false;
 
 static RendererState gState;
+
+static ShaderProgram gShaders[kNumShaders];
+static int gBoundShader = -1;
+static ShadingRequest gShading;
+
+static GLuint gStreamVAO = 0;
+static GLuint gStreamVBO = 0;
+static GLuint gStreamIBO = 0;
+static size_t gStreamVBOCapacity = 0;
+static size_t gStreamIBOCapacity = 0;
+static size_t gStreamVBOOffset = 0;
+static size_t gStreamIBOOffset = 0;
+static bool gAttribEnabled[kNumAttribs];
+
+// Matrix state (column-major)
+static float gProjection[16];
+static float gViewMatrix[16];			// "modelview" without the per-mesh transform
+static float gModelView[16];			// view * current mesh transform
+static float gNormalMatrix[9];
+static uint32_t gProjectionGen = 1;
+static uint32_t gModelViewGen = 1;
+static uint32_t gNormalMatrixGen = 0;	// == gModelViewGen when gNormalMatrix is up to date
+
+static float gMatrixStackProjection[MATRIX_STACK_DEPTH][16];
+static float gMatrixStackView[MATRIX_STACK_DEPTH][16];
+static int gMatrixStackDepth = 0;
+
+// Lighting state
+static float gSceneAmbient[3] = { 0.2f, 0.2f, 0.2f };		// GL default GL_LIGHT_MODEL_AMBIENT
+static int gNumFillLights = 0;
+static float gLightDirEye[MAX_FILL_LIGHTS][3];
+static float gLightDiffuse[MAX_FILL_LIGHTS][3];
+static uint32_t gLightsGen = 1;
+
+// Fog state
+static float gFogStart = 0;
+static float gFogEnd = 1;
+static float gFogColor[3] = { 0, 0, 0 };
+static uint32_t gFogGen = 1;
+
+// Texture opacity bookkeeping: textures created with a GL_RGB internal format must
+// sample alpha=1, so later partial updates force alpha too.
+static uint8_t* gTextureIsOpaque = NULL;
+static size_t gTextureIsOpaqueCapacity = 0;
+
+// Scratch buffer for CPU pixel conversion
+static uint8_t* gConversionBuffer = NULL;
+static size_t gConversionBufferCapacity = 0;
+
+// Debug lines
+static GLenum gDebugLinesMode = GL_LINES;
+static int gDebugLinesCount = 0;
+static float gDebugLinesBuffer[DEBUG_LINES_MAX_VERTICES * 3];
 
 float gGammaFadeFactor = 1.0f;
 
@@ -134,80 +360,87 @@ static TQ3TriMeshData* gFullscreenQuad = nil;
 #pragma mark -
 
 /****************************/
-/*    MACROS/HELPERS        */
+/*    STATE HELPERS         */
 /****************************/
 
-static void __SetInitialState(GLenum stateEnum, bool* stateFlagPtr, bool initialValue)
+static inline void SetCullFace(bool enable)
 {
-	*stateFlagPtr = initialValue;
-	if (initialValue)
-		glEnable(stateEnum);
-	else
-		glDisable(stateEnum);
-	CHECK_GL_ERROR();
-}
-
-static void __SetInitialClientState(GLenum stateEnum, bool* stateFlagPtr, bool initialValue)
-{
-	*stateFlagPtr = initialValue;
-	if (initialValue)
-		glEnableClientState(stateEnum);
-	else
-		glDisableClientState(stateEnum);
-	CHECK_GL_ERROR();
-}
-
-static inline void __SetState(GLenum stateEnum, bool* stateFlagPtr, bool enable)
-{
-	if (enable != *stateFlagPtr)
+	if (enable != gState.cullFace)
 	{
 		if (enable)
-			glEnable(stateEnum);
+			glEnable(GL_CULL_FACE);
 		else
-			glDisable(stateEnum);
-		*stateFlagPtr = enable;
+			glDisable(GL_CULL_FACE);
+		gState.cullFace = enable;
 	}
 }
 
-static inline void __SetClientState(GLenum stateEnum, bool* stateFlagPtr, bool enable)
+static inline void SetCullFaceMode(GLenum mode)
 {
-	if (enable != *stateFlagPtr)
+	if (mode != gState.cullFaceMode)
 	{
-		if (enable)
-			glEnableClientState(stateEnum);
-		else
-			glDisableClientState(stateEnum);
-		*stateFlagPtr = enable;
+		glCullFace(mode);
+		gState.cullFaceMode = mode;
 	}
 }
 
-#define SetInitialState(stateEnum, initialValue) __SetInitialState(stateEnum, &gState.hasState_##stateEnum, initialValue)
-#define SetInitialClientState(stateEnum, initialValue) __SetInitialClientState(stateEnum, &gState.hasClientState_##stateEnum, initialValue)
+static inline void SetBlend(bool enable)
+{
+	if (enable != gState.blend)
+	{
+		if (enable)
+			glEnable(GL_BLEND);
+		else
+			glDisable(GL_BLEND);
+		gState.blend = enable;
+	}
+}
 
-#define SetState(stateEnum, value) __SetState(stateEnum, &gState.hasState_##stateEnum, (value))
+static inline void SetBlendAdditive(bool additive)
+{
+	if (additive != gState.blendFuncIsAdditive)
+	{
+		if (additive)
+			glBlendFunc(GL_SRC_ALPHA, GL_ONE);
+		else
+			glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+		gState.blendFuncIsAdditive = additive;
+	}
+}
 
-#define EnableState(stateEnum) __SetState(stateEnum, &gState.hasState_##stateEnum, true)
-#define EnableClientState(stateEnum) __SetClientState(stateEnum, &gState.hasClientState_##stateEnum, true)
+static inline void SetDepthMask(bool enable)
+{
+	if (enable != gState.depthMask)
+	{
+		glDepthMask(enable ? GL_TRUE : GL_FALSE);
+		gState.depthMask = enable;
+	}
+}
 
-#define DisableState(stateEnum) __SetState(stateEnum, &gState.hasState_##stateEnum, false)
-#define DisableClientState(stateEnum) __SetClientState(stateEnum, &gState.hasClientState_##stateEnum, false)
-
-#define RestoreStateFromBackup(stateEnum, backup) __SetState(stateEnum, &gState.hasState_##stateEnum, (backup)->hasState_##stateEnum)
-#define RestoreClientStateFromBackup(stateEnum, backup) __SetClientState(stateEnum, &gState.hasClientState_##stateEnum, (backup)->hasClientState_##stateEnum)
-
-#define SetFlag(glFunction, value) do {				\
-	if ((value) != gState.hasFlag_##glFunction) {	\
-		glFunction((value)? GL_TRUE: GL_FALSE);		\
-		gState.hasFlag_##glFunction = (value);		\
-	} } while(0)
+static inline void SetDepthFunc(GLenum func)
+{
+	if (func != gState.depthFunc)
+	{
+		glDepthFunc(func);
+		gState.depthFunc = func;
+	}
+}
 
 static inline void SetColorMask(GLboolean enable)
 {
-	if (enable != gState.wantColorMask)
+	if (enable != gState.colorMask)
 	{
 		glColorMask(enable, enable, enable, enable);
-		gState.wantColorMask = enable;
+		gState.colorMask = enable;
 	}
+}
+
+static inline void SetColor4f(float* dst, float r, float g, float b, float a)
+{
+	dst[0] = r;
+	dst[1] = g;
+	dst[2] = b;
+	dst[3] = a;
 }
 
 #pragma mark -
@@ -229,22 +462,98 @@ void DoFatalGLError(GLenum error, const char* file, int line)
 
 void Render_CreateContext(void)
 {
+#if defined(BUGDOM_IOS_ANGLE)
+	int aaLevel = gCurrentAntialiasingLevel;
+	bool created = GLContextANGLE_Create(gSDLWindow, &aaLevel);
+	GAME_ASSERT_MESSAGE(created, "Couldn't create ANGLE OpenGL ES context");
+	gCurrentAntialiasingLevel = aaLevel;
+	gGLContext = (SDL_GLContext) GLContextANGLE_GetContext();
+#else
 	gGLContext = SDL_GL_CreateContext(gSDLWindow);
-
-	GAME_ASSERT(gGLContext);
+	GAME_ASSERT_MESSAGE(gGLContext, SDL_GetError());
+#endif
 
 	// On Windows, proc addresses are only valid for the current context,
 	// so we must get proc addresses everytime we recreate the context.
-	//Render_GetGLProcAddresses();
+	if (!GL_LoadFunctions())
+	{
+		DoFatalAlert("This computer's graphics driver doesn't support OpenGL 3.3.");
+	}
+
+	SDL_Log("OpenGL: %s / %s / GLSL %s",
+			(const char*) glGetString(GL_VERSION),
+			(const char*) glGetString(GL_RENDERER),
+			(const char*) glGetString(GL_SHADING_LANGUAGE_VERSION));
+
+	Render_InitGLResources();
 }
 
 void Render_DeleteContext(void)
 {
 	if (gGLContext)
 	{
+		Render_DisposeGLResources();
+#if defined(BUGDOM_IOS_ANGLE)
+		GLContextANGLE_Destroy();
+#else
 		SDL_GL_DestroyContext(gGLContext);
+#endif
 		gGLContext = NULL;
 	}
+}
+
+bool Render_CanDraw(void)
+{
+#if defined(BUGDOM_IOS_ANGLE)
+	if (GLContextANGLE_IsBackgrounded())
+		return false;
+#endif
+	return gGLContext != NULL;
+}
+
+static bool MakeContextCurrent(void)
+{
+#if defined(BUGDOM_IOS_ANGLE)
+	return GLContextANGLE_MakeCurrent();
+#else
+	return SDL_GL_MakeCurrent(gSDLWindow, gGLContext);
+#endif
+}
+
+void Render_SwapWindow(void)
+{
+#if defined(BUGDOM_IOS_ANGLE)
+	GLContextANGLE_SwapWindow();
+#else
+	SDL_GL_SwapWindow(gSDLWindow);
+#endif
+}
+
+void Render_SetSwapInterval(int interval)
+{
+#if defined(BUGDOM_IOS_ANGLE)
+	GLContextANGLE_SetSwapInterval(interval);
+#else
+	if (!SDL_GL_SetSwapInterval(interval) && interval != 0)
+		SDL_Log("Couldn't set swap interval %d: %s", interval, SDL_GetError());
+#endif
+}
+
+void Render_WillEnterBackground(void)
+{
+#if defined(BUGDOM_IOS_ANGLE)
+	GLContextANGLE_WillEnterBackground();
+#else
+	if (gGLContext && MakeContextCurrent())
+		glFinish();
+#endif
+}
+
+void Render_DidEnterForeground(void)
+{
+#if defined(BUGDOM_IOS_ANGLE)
+	GLContextANGLE_DidEnterForeground();
+#endif
 }
 
 void Render_SetDefaultModifiers(RenderModifiers* dest)
@@ -252,43 +561,239 @@ void Render_SetDefaultModifiers(RenderModifiers* dest)
 	SDL_memcpy(dest, &kDefaultRenderMods, sizeof(RenderModifiers));
 }
 
+#pragma mark -
+
+/****************************/
+/*    GL RESOURCES          */
+/****************************/
+
+static GLuint CompileShader(GLenum type, const char* const* sources, GLsizei numSources, const char* label)
+{
+	GLuint shader = glCreateShader(type);
+	GAME_ASSERT_MESSAGE(shader, "glCreateShader failed");
+
+	glShaderSource(shader, numSources, (const GLchar* const*) sources, NULL);
+	glCompileShader(shader);
+
+	GLint compiled = GL_FALSE;
+	glGetShaderiv(shader, GL_COMPILE_STATUS, &compiled);
+	if (!compiled)
+	{
+		char infoLog[1024];
+		GLsizei len = 0;
+		glGetShaderInfoLog(shader, (GLsizei) sizeof(infoLog) - 1, &len, infoLog);
+		len = SDL_clamp(len, 0, (GLsizei) sizeof(infoLog) - 1);
+		infoLog[len] = '\0';
+		SDL_LogError(SDL_LOG_CATEGORY_RENDER, "Shader compile error (%s): %s", label, infoLog);
+		glDeleteShader(shader);
+		DoFatalAlert("OpenGL shader compile failed (%s): %s", label, infoLog);
+	}
+	return shader;
+}
+
+static GLuint LinkProgram(GLuint vs, GLuint fs, const char* label)
+{
+	GLuint prog = glCreateProgram();
+	GAME_ASSERT_MESSAGE(prog, "glCreateProgram failed");
+
+	glAttachShader(prog, vs);
+	glAttachShader(prog, fs);
+	glLinkProgram(prog);
+
+	GLint linked = GL_FALSE;
+	glGetProgramiv(prog, GL_LINK_STATUS, &linked);
+	if (!linked)
+	{
+		char infoLog[1024];
+		GLsizei len = 0;
+		glGetProgramInfoLog(prog, (GLsizei) sizeof(infoLog) - 1, &len, infoLog);
+		len = SDL_clamp(len, 0, (GLsizei) sizeof(infoLog) - 1);
+		infoLog[len] = '\0';
+		SDL_LogError(SDL_LOG_CATEGORY_RENDER, "Shader link error (%s): %s", label, infoLog);
+		glDeleteProgram(prog);
+		DoFatalAlert("OpenGL shader link failed (%s): %s", label, infoLog);
+	}
+	return prog;
+}
+
+static void InitShaderProgram(ShaderProgram* sp, GLuint prog)
+{
+	SDL_memset(sp, 0, sizeof(*sp));
+	sp->program = prog;
+	sp->uModelView				= glGetUniformLocation(prog, "uModelView");
+	sp->uProjection				= glGetUniformLocation(prog, "uProjection");
+	sp->uNormalMatrix			= glGetUniformLocation(prog, "uNormalMatrix");
+	sp->uLighting				= glGetUniformLocation(prog, "uLighting");
+	sp->uUseVertexColor			= glGetUniformLocation(prog, "uUseVertexColor");
+	sp->uCurrentColor			= glGetUniformLocation(prog, "uCurrentColor");
+	sp->uVertexColorMultiplier	= glGetUniformLocation(prog, "uVertexColorMultiplier");
+	sp->uSceneAmbient			= glGetUniformLocation(prog, "uSceneAmbient");
+	sp->uNumLights				= glGetUniformLocation(prog, "uNumLights");
+	sp->uLightDirEye			= glGetUniformLocation(prog, "uLightDirEye");
+	sp->uLightDiffuse			= glGetUniformLocation(prog, "uLightDiffuse");
+	sp->uTexture				= glGetUniformLocation(prog, "uTexture");
+	sp->uTextured				= glGetUniformLocation(prog, "uTextured");
+	sp->uFog					= glGetUniformLocation(prog, "uFog");
+	sp->uFogRange				= glGetUniformLocation(prog, "uFogRange");
+	sp->uFogColor				= glGetUniformLocation(prog, "uFogColor");
+
+	// Force first upload of everything
+	sp->lighting = -1;
+	sp->useVertexColor = -1;
+	sp->textured = -1;
+	sp->fog = -1;
+	sp->currentColor[0] = -1;
+	sp->vertexColorMultiplier[0] = -1;
+
+	glUseProgram(prog);
+	glUniform1i(sp->uTexture, 0);
+}
+
+static void Render_InitGLResources(void)
+{
+	SDL_memset(gShaders, 0, sizeof(gShaders));
+	gBoundShader = -1;
+
+	const char* vsSources[] = { SHADER_HEADER, kVertexShaderSource };
+	GLuint vs = CompileShader(GL_VERTEX_SHADER, vsSources, 2, "vertex");
+
+	for (int i = 0; i < kNumShaders; i++)
+	{
+		const char* fsSources[] =
+		{
+			SHADER_HEADER,
+			i == kShader_AlphaTest ? "#define ALPHA_TEST 1\n" : "#define ALPHA_TEST 0\n",
+			kFragmentShaderSource
+		};
+		const char* label = i == kShader_AlphaTest ? "fragment (alpha test)" : "fragment (opaque)";
+		GLuint fs = CompileShader(GL_FRAGMENT_SHADER, fsSources, 3, label);
+		GLuint prog = LinkProgram(vs, fs, label);
+		glDeleteShader(fs);
+		InitShaderProgram(&gShaders[i], prog);
+	}
+	glDeleteShader(vs);
+
+	glUseProgram(gShaders[kShader_Opaque].program);
+	gBoundShader = kShader_Opaque;
+
+	// Streaming geometry buffers. A VAO is mandatory in core profiles.
+	glGenVertexArrays(1, &gStreamVAO);
+	glBindVertexArray(gStreamVAO);
+
+	glGenBuffers(1, &gStreamVBO);
+	glGenBuffers(1, &gStreamIBO);
+
+	gStreamVBOCapacity = INITIAL_STREAM_VBO_BYTES;
+	gStreamIBOCapacity = INITIAL_STREAM_IBO_BYTES;
+	gStreamVBOOffset = 0;
+	gStreamIBOOffset = 0;
+
+	glBindBuffer(GL_ARRAY_BUFFER, gStreamVBO);
+	glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr) gStreamVBOCapacity, NULL, GL_STREAM_DRAW);
+	glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, gStreamIBO);
+	glBufferData(GL_ELEMENT_ARRAY_BUFFER, (GLsizeiptr) gStreamIBOCapacity, NULL, GL_STREAM_DRAW);
+
+	for (int i = 0; i < kNumAttribs; i++)
+	{
+		glDisableVertexAttribArray(i);
+		gAttribEnabled[i] = false;
+	}
+
+	// Constant attribute values when the arrays are disabled (fixed-function defaults)
+	glVertexAttrib3f(kAttrib_Normal, 0.0f, 0.0f, 1.0f);
+	glVertexAttrib2f(kAttrib_TexCoord, 0.0f, 0.0f);
+	glVertexAttrib4f(kAttrib_Color, 1.0f, 1.0f, 1.0f, 1.0f);
+
+	glActiveTexture(GL_TEXTURE0);
+
+	RenderMath_Identity(gProjection);
+	RenderMath_Identity(gViewMatrix);
+	RenderMath_Identity(gModelView);
+	gProjectionGen++;
+	gModelViewGen++;
+	gMatrixStackDepth = 0;
+
+	gGLResourcesReady = true;
+
+	CHECK_GL_ERROR();
+}
+
+static void Render_DisposeGLResources(void)
+{
+	if (!gGLResourcesReady)
+		return;
+
+	MakeContextCurrent();
+
+	glBindVertexArray(0);
+	glBindBuffer(GL_ARRAY_BUFFER, 0);
+	glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
+	glDeleteBuffers(1, &gStreamVBO);
+	glDeleteBuffers(1, &gStreamIBO);
+	glDeleteVertexArrays(1, &gStreamVAO);
+	gStreamVBO = 0;
+	gStreamIBO = 0;
+	gStreamVAO = 0;
+
+	glUseProgram(0);
+	for (int i = 0; i < kNumShaders; i++)
+	{
+		glDeleteProgram(gShaders[i].program);
+		gShaders[i].program = 0;
+	}
+	gBoundShader = -1;
+
+	SDL_free(gTextureIsOpaque);
+	gTextureIsOpaque = NULL;
+	gTextureIsOpaqueCapacity = 0;
+
+	SDL_free(gConversionBuffer);
+	gConversionBuffer = NULL;
+	gConversionBufferCapacity = 0;
+
+	gGLResourcesReady = false;
+}
+
+#pragma mark -
+
 void Render_InitState(const TQ3ColorRGBA* clearColor)
 {
-	SetInitialClientState(GL_VERTEX_ARRAY,				true);
-	SetInitialClientState(GL_NORMAL_ARRAY,				false);
-	SetInitialClientState(GL_COLOR_ARRAY,				false);
-	SetInitialClientState(GL_TEXTURE_COORD_ARRAY,		false);
-	SetInitialState(GL_NORMALIZE,		true);		// Normalize normal vectors. Required so lighting looks correct on scaled meshes.
-	SetInitialState(GL_CULL_FACE,		true);
-	SetInitialState(GL_ALPHA_TEST,		true);
-	SetInitialState(GL_DEPTH_TEST,		true);
-	SetInitialState(GL_COLOR_MATERIAL,	true);
-	SetInitialState(GL_TEXTURE_2D,		false);
-	SetInitialState(GL_BLEND,			false);
-	SetInitialState(GL_LIGHTING,		true);
-	SetInitialState(GL_FOG,				false);
+	GAME_ASSERT(gGLResourcesReady);
+
+	glEnable(GL_DEPTH_TEST);
+
+	glEnable(GL_CULL_FACE);
+	gState.cullFace = true;
+
+	glCullFace(GL_BACK);
+	gState.cullFaceMode = GL_BACK;
+
+	glDisable(GL_BLEND);
+	gState.blend = false;
 
 	glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-	gState.blendFuncIsAdditive = false;		// must match glBlendFunc call above!
-	
-	glDepthMask(true);
-	gState.hasFlag_glDepthMask = true;		// must match glDepthMask call above!
+	gState.blendFuncIsAdditive = false;
+
+	glDepthMask(GL_TRUE);
+	gState.depthMask = true;
+
+	glDepthFunc(GL_LESS);
+	gState.depthFunc = GL_LESS;
 
 	glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
-	gState.wantColorMask = true;			// must match glColorMask call above!
+	gState.colorMask = GL_TRUE;
 
-	glColor4f(1.0f, 1.0f, 1.0f, 1.0f);
-	
 	gState.boundTexture = 0;
 	gState.sceneHasFog = false;
 	gState.currentTransform = NULL;
 
+	SDL_memset(&gShading, 0, sizeof(gShading));
+	SetColor4f(gShading.currentColor, 1, 1, 1, 1);
+	SetColor4f(gShading.vertexColorMultiplier, 1, 1, 1, 1);
+
 	glClearColor(clearColor->r, clearColor->g, clearColor->b, 1.0f);
-	
-	// Set misc GL defaults that apply throughout the entire game
-	glAlphaFunc(GL_GREATER, 0.4999f);
+
 	glFrontFace(GL_CCW);
-	glColorMaterial(GL_FRONT_AND_BACK, GL_AMBIENT_AND_DIFFUSE);
 
 	// Set up mesh queue
 	gMeshQueueSize = 0;
@@ -324,11 +829,12 @@ void Render_EnableFog(
 {
 	(void) camHither;
 
-	glHint(GL_FOG_HINT,		GL_NICEST);
-	glFogi(GL_FOG_MODE,		GL_LINEAR);
-	glFogf(GL_FOG_START,	fogHither * camYon);
-	glFogf(GL_FOG_END,		fogYon * camYon);
-	glFogfv(GL_FOG_COLOR,	&fogColor.r);
+	gFogStart = fogHither * camYon;
+	gFogEnd = fogYon * camYon;
+	gFogColor[0] = fogColor.r;
+	gFogColor[1] = fogColor.g;
+	gFogColor[2] = fogColor.b;
+	gFogGen++;
 	gState.sceneHasFog = true;
 }
 
@@ -339,6 +845,109 @@ void Render_DisableFog(void)
 
 #pragma mark -
 
+/****************************/
+/*    MATRICES & LIGHTS     */
+/****************************/
+
+static void SetCurrentModelView(const float* m)
+{
+	SDL_memcpy(gModelView, m, sizeof(gModelView));
+	gModelViewGen++;
+}
+
+void Render_SetProjectionMatrix(const TQ3Matrix4x4* projection)
+{
+	SDL_memcpy(gProjection, &projection->value[0][0], sizeof(gProjection));
+	gProjectionGen++;
+}
+
+void Render_SetViewMatrix(const TQ3Matrix4x4* worldToView)
+{
+	gState.currentTransform = NULL;
+	SDL_memcpy(gViewMatrix, &worldToView->value[0][0], sizeof(gViewMatrix));
+	SetCurrentModelView(gViewMatrix);
+}
+
+void Render_SetAmbientLight(const TQ3ColorRGB* ambient)
+{
+	gSceneAmbient[0] = ambient->r;
+	gSceneAmbient[1] = ambient->g;
+	gSceneAmbient[2] = ambient->b;
+	gLightsGen++;
+}
+
+void Render_SetNumFillLights(int numLights)
+{
+	gNumFillLights = SDL_clamp(numLights, 0, MAX_FILL_LIGHTS);
+	gLightsGen++;
+}
+
+void Render_SetFillLightDirection(int lightIndex, const TQ3Vector3D* fillDirection)
+{
+	GAME_ASSERT(lightIndex >= 0 && lightIndex < MAX_FILL_LIGHTS);
+
+	// Negate the vector: GL lights point from the surface toward the light
+	float dir[3] = { -fillDirection->x, -fillDirection->y, -fillDirection->z };
+
+	// Like glLightfv(GL_POSITION), transform by the current modelview matrix
+	RenderMath_TransformDirection(gModelView, dir, gLightDirEye[lightIndex]);
+	gLightsGen++;
+}
+
+void Render_SetFillLightColor(int lightIndex, const TQ3ColorRGB* diffuse)
+{
+	GAME_ASSERT(lightIndex >= 0 && lightIndex < MAX_FILL_LIGHTS);
+	gLightDiffuse[lightIndex][0] = diffuse->r;
+	gLightDiffuse[lightIndex][1] = diffuse->g;
+	gLightDiffuse[lightIndex][2] = diffuse->b;
+	gLightsGen++;
+}
+
+// Any per-mesh transform still applied gets re-applied by the next SendGeometry.
+static void ForgetCurrentTransform(void)
+{
+	if (gState.currentTransform)
+	{
+		SetCurrentModelView(gViewMatrix);
+		gState.currentTransform = NULL;
+	}
+}
+
+static void PushMatrices(void)
+{
+	GAME_ASSERT(gMatrixStackDepth < MATRIX_STACK_DEPTH);
+	ForgetCurrentTransform();
+	SDL_memcpy(gMatrixStackProjection[gMatrixStackDepth], gProjection, sizeof(gProjection));
+	SDL_memcpy(gMatrixStackView[gMatrixStackDepth], gViewMatrix, sizeof(gViewMatrix));
+	gMatrixStackDepth++;
+}
+
+static void PopMatrices(void)
+{
+	GAME_ASSERT(gMatrixStackDepth > 0);
+	ForgetCurrentTransform();
+	gMatrixStackDepth--;
+	SDL_memcpy(gProjection, gMatrixStackProjection[gMatrixStackDepth], sizeof(gProjection));
+	SDL_memcpy(gViewMatrix, gMatrixStackView[gMatrixStackDepth], sizeof(gViewMatrix));
+	gProjectionGen++;
+	SetCurrentModelView(gViewMatrix);
+}
+
+static void LoadOrtho(float left, float right, float bottom, float top, float zNear, float zFar)
+{
+	PushMatrices();
+	RenderMath_Ortho(gProjection, left, right, bottom, top, zNear, zFar);
+	gProjectionGen++;
+	RenderMath_Identity(gViewMatrix);
+	SetCurrentModelView(gViewMatrix);
+}
+
+#pragma mark -
+
+/****************************/
+/*    TEXTURES              */
+/****************************/
+
 void Render_BindTexture(GLuint textureName)
 {
 	if (gState.boundTexture != textureName)
@@ -346,6 +955,56 @@ void Render_BindTexture(GLuint textureName)
 		glBindTexture(GL_TEXTURE_2D, textureName);
 		gState.boundTexture = textureName;
 	}
+}
+
+static void SetTextureOpaque(GLuint textureName, bool opaque)
+{
+	if (textureName >= gTextureIsOpaqueCapacity)
+	{
+		size_t newCapacity = SDL_max(256, gTextureIsOpaqueCapacity * 2);
+		while (newCapacity <= textureName)
+			newCapacity *= 2;
+		uint8_t* grown = SDL_realloc(gTextureIsOpaque, newCapacity);
+		GAME_ASSERT(grown);
+		SDL_memset(grown + gTextureIsOpaqueCapacity, 0, newCapacity - gTextureIsOpaqueCapacity);
+		gTextureIsOpaque = grown;
+		gTextureIsOpaqueCapacity = newCapacity;
+	}
+	gTextureIsOpaque[textureName] = opaque ? 1 : 0;
+}
+
+static bool IsTextureOpaque(GLuint textureName)
+{
+	return textureName < gTextureIsOpaqueCapacity && gTextureIsOpaque[textureName];
+}
+
+static const uint8_t* ConvertPixels(
+		int width,
+		int height,
+		GLenum bufferFormat,
+		GLenum bufferType,
+		const GLvoid* pixels,
+		int rowLength,
+		bool forceOpaque)
+{
+	int pixelFormat = RenderMath_ClassifyPixelFormat(bufferFormat, bufferType);
+	GAME_ASSERT_MESSAGE(pixelFormat != kRenderPixelFormat_Unsupported, "Unsupported texture pixel format");
+
+	// Fast path: tightly packed RGBA bytes that don't need alpha forcing
+	if (pixelFormat == kRenderPixelFormat_RGBA8_Bytes && !forceOpaque && (rowLength == 0 || rowLength == width))
+		return pixels;
+
+	size_t needed = (size_t) width * (size_t) height * 4;
+	if (needed > gConversionBufferCapacity)
+	{
+		uint8_t* grown = SDL_realloc(gConversionBuffer, needed);
+		GAME_ASSERT(grown);
+		gConversionBuffer = grown;
+		gConversionBufferCapacity = needed;
+	}
+
+	RenderMath_ConvertToRGBA8(pixelFormat, pixels, width, height, rowLength, forceOpaque, gConversionBuffer);
+	return gConversionBuffer;
 }
 
 GLuint Render_LoadTexture(
@@ -370,22 +1029,28 @@ GLuint Render_LoadTexture(
 	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, !gGamePrefs.lowDetail? GL_LINEAR: GL_NEAREST);
 	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, !gGamePrefs.lowDetail? GL_LINEAR: GL_NEAREST);
 
-	if (flags & kRendererTextureFlags_ClampU)
-		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, (flags & kRendererTextureFlags_ClampU) ? GL_CLAMP_TO_EDGE : GL_REPEAT);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, (flags & kRendererTextureFlags_ClampV) ? GL_CLAMP_TO_EDGE : GL_REPEAT);
 
-	if (flags & kRendererTextureFlags_ClampV)
-		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+	// A GL_RGB internal format makes the texture sample alpha=1 regardless of the source data.
+	bool opaque = internalFormat == GL_RGB;
+	SetTextureOpaque(textureName, opaque);
 
+	const GLvoid* rgba = NULL;
+	if (pixels)
+		rgba = ConvertPixels(width, height, bufferFormat, bufferType, pixels, 0, opaque);
+
+	glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
 	glTexImage2D(
 			GL_TEXTURE_2D,
 			0,						// mipmap level
-			internalFormat,			// format in OpenGL
+			GL_RGBA8,				// format in OpenGL
 			width,					// width in pixels
 			height,					// height in pixels
 			0,						// border
-			bufferFormat,			// what my format is
-			bufferType,				// size of each r,g,b
-			pixels);				// pointer to the actual texture pixels
+			GL_RGBA,				// what my format is
+			GL_UNSIGNED_BYTE,		// size of each r,g,b
+			rgba);					// pointer to the actual texture pixels
 	CHECK_GL_ERROR();
 
 	return textureName;
@@ -402,17 +1067,14 @@ void Render_UpdateTexture(
 		const GLvoid* pixels,
 		int rowBytesInInput)
 {
-	GLint pUnpackRowLength = 0;
-
 	Render_BindTexture(textureName);
 
-	// Set unpack row length (if valid rowbytes input given)
-	if (rowBytesInInput > 0)
-	{
-		glGetIntegerv(GL_UNPACK_ROW_LENGTH, &pUnpackRowLength);
-		glPixelStorei(GL_UNPACK_ROW_LENGTH, rowBytesInInput);
-	}
+	// rowBytesInInput is a GL_UNPACK_ROW_LENGTH value (in pixels), not a byte count
+	const GLvoid* rgba = ConvertPixels(width, height, bufferFormat, bufferType, pixels,
+										rowBytesInInput > 0 ? rowBytesInInput : 0,
+										IsTextureOpaque(textureName));
 
+	glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
 	glTexSubImage2D(
 			GL_TEXTURE_2D,
 			0,
@@ -420,16 +1082,10 @@ void Render_UpdateTexture(
 			y,
 			width,
 			height,
-			bufferFormat,
-			bufferType,
-			pixels);
+			GL_RGBA,
+			GL_UNSIGNED_BYTE,
+			rgba);
 	CHECK_GL_ERROR();
-
-	// Restore unpack row length
-	if (rowBytesInInput > 0)
-	{
-		glPixelStorei(GL_UNPACK_ROW_LENGTH, pUnpackRowLength);
-	}
 }
 
 void Render_Load3DMFTextures(TQ3MetaFile* metaFile, GLuint* outTextureNames, bool forceClampUVs)
@@ -487,14 +1143,31 @@ void Render_Load3DMFTextures(TQ3MetaFile* metaFile, GLuint* outTextureNames, boo
 		if (textureShader->boundaryV == kQ3ShaderUVBoundaryClamp)
 			clampFlags |= kRendererTextureFlags_ClampV;
 
+		// Pixmap rows may be padded
+		int bpp = RenderMath_BytesPerPixel(RenderMath_ClassifyPixelFormat(format, type));
+		GAME_ASSERT(bpp > 0);
+		GAME_ASSERT(textureShader->pixmap->rowBytes % bpp == 0);
+		int rowLength = textureShader->pixmap->rowBytes / bpp;
+
 		outTextureNames[i] = Render_LoadTexture(
 					 internalFormat,						// format in OpenGL
 					 textureShader->pixmap->width,			// width in pixels
 					 textureShader->pixmap->height,			// height in pixels
 					 format,								// what my format is
 					 type,									// size of each r,g,b
-					 textureShader->pixmap->image,			// pointer to the actual texture pixels
+					 NULL,									// upload below (pixmap rows may be padded)
 					 clampFlags);
+
+		Render_UpdateTexture(
+					outTextureNames[i],
+					0,
+					0,
+					textureShader->pixmap->width,
+					textureShader->pixmap->height,
+					format,
+					type,
+					textureShader->pixmap->image,
+					rowLength == (int) textureShader->pixmap->width ? 0 : rowLength);
 
 		// Set glTextureName on meshes
 		for (int j = 0; j < metaFile->numMeshes; j++)
@@ -510,9 +1183,13 @@ void Render_Load3DMFTextures(TQ3MetaFile* metaFile, GLuint* outTextureNames, boo
 
 #pragma mark -
 
+/****************************/
+/*    FRAME                 */
+/****************************/
+
 void Render_StartFrame(void)
 {
-	bool didMakeCurrent = SDL_GL_MakeCurrent(gSDLWindow, gGLContext);
+	bool didMakeCurrent = MakeContextCurrent();
 	GAME_ASSERT_MESSAGE(didMakeCurrent, SDL_GetError());
 
 	// Clear rendering statistics
@@ -521,21 +1198,10 @@ void Render_StartFrame(void)
 	// Clear mesh queue
 	gMeshQueueSize = 0;
 
-	// Clear stats
-	gRenderStats.meshesPass1 = 0;
-	gRenderStats.meshesPass2 = 0;
-	gRenderStats.triangles = 0;
-
 	// Clear color & depth buffers.
-	SetFlag(glDepthMask, true);	// The depth mask must be re-enabled so we can clear the depth buffer.
-
-	GLbitfield clearWhat = GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT;
-#if OSXPPC
-	// On PPC, bypass clear color in lawn levels (the cyc covers enough of the view)
-	if (gIsInGame && gLevelType == LEVEL_TYPE_LAWN && gCyclorama && gDebugMode != DEBUG_MODE_WIREFRAME)
-		clearWhat &= ~GL_COLOR_BUFFER_BIT;
-#endif
-	glClear(clearWhat);
+	SetDepthMask(true);			// The depth mask must be re-enabled so we can clear the depth buffer.
+	SetColorMask(GL_TRUE);
+	glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
 
 	GAME_ASSERT(gState.currentTransform == NULL);
 
@@ -574,8 +1240,8 @@ void Render_FlushQueue(void)
 
 	int numDeferredColorMeshes = 0;
 
-	glDepthFunc(GL_LESS);
-	DisableState(GL_BLEND);
+	SetDepthFunc(GL_LESS);
+	SetBlend(false);
 
 	for (int i = 0; i < gMeshQueueSize; i++)
 	{
@@ -611,10 +1277,9 @@ void Render_FlushQueue(void)
 
 	if (numDeferredColorMeshes > 0)
 	{
-		EnableState(GL_BLEND);
-		DisableState(GL_ALPHA_TEST);
-		SetFlag(glDepthMask, false);	// don't write to z buffer
-		glDepthFunc(GL_LEQUAL);			// LEQUAL: our meshes' depth info is already in the z buffer (written in pass 1)
+		SetBlend(true);
+		SetDepthMask(false);		// don't write to z buffer
+		SetDepthFunc(GL_LEQUAL);	// LEQUAL: our meshes' depth info is already in the z buffer (written in pass 1)
 
 		for (int i = 0; i < numDeferredColorMeshes; i++)
 		{
@@ -634,7 +1299,7 @@ void Render_FlushQueue(void)
 	// Clear transform
 	if (NULL != gState.currentTransform)
 	{
-		glPopMatrix();
+		SetCurrentModelView(gViewMatrix);
 		gState.currentTransform = NULL;
 	}
 }
@@ -811,6 +1476,184 @@ static int DrawOrderComparator(const void* a_void, const void* b_void)
 
 #pragma mark -
 
+/****************************/
+/*    GEOMETRY STREAMING    */
+/****************************/
+
+static inline size_t AlignUp(size_t n)
+{
+	return (n + (STREAM_ALIGNMENT - 1)) & ~(size_t)(STREAM_ALIGNMENT - 1);
+}
+
+// Reserves space for `bytes` in a streaming buffer, orphaning it if it's full.
+// Returns the byte offset to write to.
+static size_t ReserveStream(GLenum target, size_t* capacity, size_t* offset, size_t bytes)
+{
+	size_t aligned = AlignUp(bytes);
+
+	if (*offset + aligned > *capacity)
+	{
+		if (aligned > *capacity)
+		{
+			while (*capacity < aligned)
+				*capacity *= 2;
+		}
+		glBufferData(target, (GLsizeiptr) *capacity, NULL, GL_STREAM_DRAW);		// orphan
+		*offset = 0;
+	}
+
+	size_t at = *offset;
+	*offset += aligned;
+	return at;
+}
+
+static size_t StreamVertexData(const void* data, size_t bytes)
+{
+	size_t at = ReserveStream(GL_ARRAY_BUFFER, &gStreamVBOCapacity, &gStreamVBOOffset, bytes);
+	glBufferSubData(GL_ARRAY_BUFFER, (GLintptr) at, (GLsizeiptr) bytes, data);
+	return at;
+}
+
+static size_t StreamIndexData(const void* data, size_t bytes)
+{
+	size_t at = ReserveStream(GL_ELEMENT_ARRAY_BUFFER, &gStreamIBOCapacity, &gStreamIBOOffset, bytes);
+	glBufferSubData(GL_ELEMENT_ARRAY_BUFFER, (GLintptr) at, (GLsizeiptr) bytes, data);
+	return at;
+}
+
+static inline void SetAttribEnabled(int attrib, bool enable)
+{
+	if (gAttribEnabled[attrib] != enable)
+	{
+		if (enable)
+			glEnableVertexAttribArray(attrib);
+		else
+			glDisableVertexAttribArray(attrib);
+		gAttribEnabled[attrib] = enable;
+	}
+}
+
+static void BindAttribArray(int attrib, int numComponents, const void* data, size_t bytes)
+{
+	size_t offset = StreamVertexData(data, bytes);
+	SetAttribEnabled(attrib, true);
+	glVertexAttribPointer(attrib, numComponents, GL_FLOAT, GL_FALSE, 0, (const void*)(uintptr_t) offset);
+}
+
+#pragma mark -
+
+/****************************/
+/*    UNIFORM UPLOAD        */
+/****************************/
+
+static inline bool Color4Equal(const float* a, const float* b)
+{
+	return a[0] == b[0] && a[1] == b[1] && a[2] == b[2] && a[3] == b[3];
+}
+
+static void FlushShading(void)
+{
+	int which = gShading.alphaTest ? kShader_AlphaTest : kShader_Opaque;
+	ShaderProgram* sp = &gShaders[which];
+
+	if (gBoundShader != which)
+	{
+		glUseProgram(sp->program);
+		gBoundShader = which;
+	}
+
+	if (sp->projectionGen != gProjectionGen)
+	{
+		glUniformMatrix4fv(sp->uProjection, 1, GL_FALSE, gProjection);
+		sp->projectionGen = gProjectionGen;
+	}
+
+	if (sp->modelViewGen != gModelViewGen)
+	{
+		glUniformMatrix4fv(sp->uModelView, 1, GL_FALSE, gModelView);
+		sp->modelViewGen = gModelViewGen;
+	}
+
+	if (gShading.lighting)
+	{
+		if (gNormalMatrixGen != gModelViewGen)
+		{
+			RenderMath_NormalMatrix(gModelView, gNormalMatrix);
+			gNormalMatrixGen = gModelViewGen;
+		}
+
+		if (sp->normalMatrixGen != gNormalMatrixGen)
+		{
+			glUniformMatrix3fv(sp->uNormalMatrix, 1, GL_FALSE, gNormalMatrix);
+			sp->normalMatrixGen = gNormalMatrixGen;
+		}
+
+		if (sp->lightsGen != gLightsGen)
+		{
+			glUniform3fv(sp->uSceneAmbient, 1, gSceneAmbient);
+			glUniform1i(sp->uNumLights, gNumFillLights);
+			glUniform3fv(sp->uLightDirEye, MAX_FILL_LIGHTS, &gLightDirEye[0][0]);
+			glUniform3fv(sp->uLightDiffuse, MAX_FILL_LIGHTS, &gLightDiffuse[0][0]);
+			sp->lightsGen = gLightsGen;
+		}
+	}
+
+	if (gShading.fog && sp->fogGen != gFogGen)
+	{
+		float range = gFogEnd - gFogStart;
+		glUniform2f(sp->uFogRange, gFogStart, range != 0 ? 1.0f / range : 0.0f);
+		glUniform3fv(sp->uFogColor, 1, gFogColor);
+		sp->fogGen = gFogGen;
+	}
+
+	if (sp->lighting != gShading.lighting)
+	{
+		glUniform1i(sp->uLighting, gShading.lighting);
+		sp->lighting = gShading.lighting;
+	}
+
+	if (sp->useVertexColor != gShading.useVertexColor)
+	{
+		glUniform1i(sp->uUseVertexColor, gShading.useVertexColor);
+		sp->useVertexColor = gShading.useVertexColor;
+	}
+
+	if (sp->textured != gShading.textured)
+	{
+		glUniform1i(sp->uTextured, gShading.textured);
+		sp->textured = gShading.textured;
+	}
+
+	if (sp->fog != gShading.fog)
+	{
+		glUniform1i(sp->uFog, gShading.fog);
+		sp->fog = gShading.fog;
+	}
+
+	if (gShading.useVertexColor)
+	{
+		if (!Color4Equal(sp->vertexColorMultiplier, gShading.vertexColorMultiplier))
+		{
+			glUniform4fv(sp->uVertexColorMultiplier, 1, gShading.vertexColorMultiplier);
+			SDL_memcpy(sp->vertexColorMultiplier, gShading.vertexColorMultiplier, sizeof(float[4]));
+		}
+	}
+	else
+	{
+		if (!Color4Equal(sp->currentColor, gShading.currentColor))
+		{
+			glUniform4fv(sp->uCurrentColor, 1, gShading.currentColor);
+			SDL_memcpy(sp->currentColor, gShading.currentColor, sizeof(float[4]));
+		}
+	}
+}
+
+#pragma mark -
+
+/****************************/
+/*    DRAWING               */
+/****************************/
+
 static void SendGeometry(const MeshQueueEntry* entry)
 {
 	uint32_t statusBits = entry->mods->statusBits;
@@ -818,46 +1661,61 @@ static void SendGeometry(const MeshQueueEntry* entry)
 	const TQ3TriMeshData* mesh = entry->mesh;
 
 	// Cull backfaces or not
-	SetState(GL_CULL_FACE, !(statusBits & STATUS_BIT_KEEPBACKFACES));
+	SetCullFace(!(statusBits & STATUS_BIT_KEEPBACKFACES));
 
 	// To keep backfaces on a transparent mesh, draw backfaces first, then frontfaces.
 	// This enhances the appearance of e.g. translucent spheres,
 	// without the need to depth-sort individual faces.
 	if (statusBits & STATUS_BIT_KEEPBACKFACES_2PASS)
-		glCullFace(GL_FRONT);		// Pass 1: draw backfaces (cull frontfaces)
-
-	// Submit vertex data
-	glVertexPointer(3, GL_FLOAT, 0, mesh->points);
+		SetCullFaceMode(GL_FRONT);		// Pass 1: draw backfaces (cull frontfaces)
 
 	// Submit transformation matrix if any
 	if (gState.currentTransform != entry->transform)
 	{
-		if (gState.currentTransform)	// nuke old transform
-			glPopMatrix();
-
-		if (entry->transform)			// apply new transform
+		if (entry->transform)
 		{
-			glPushMatrix();
-			glMultMatrixf((float*)entry->transform->value);
+			// QD3D row-vector order: object -> world -> view
+			TQ3Matrix4x4 view;
+			TQ3Matrix4x4 mv;
+			SDL_memcpy(&view.value[0][0], gViewMatrix, sizeof(gViewMatrix));
+			Q3Matrix4x4_Multiply(entry->transform, &view, &mv);
+			SetCurrentModelView(&mv.value[0][0]);
+		}
+		else
+		{
+			SetCurrentModelView(gViewMatrix);
 		}
 
 		gState.currentTransform = entry->transform;
 	}
 
+	FlushShading();
+
+	// Submit vertex data
+	BindAttribArray(kAttrib_Position, 3, mesh->points, sizeof(TQ3Point3D) * mesh->numPoints);
+
+	size_t indexOffset = StreamIndexData(mesh->triangles, sizeof(TQ3TriMeshTriangleData) * mesh->numTriangles);
+
 	// Draw the mesh
-	glDrawElements(GL_TRIANGLES, mesh->numTriangles*3, GL_UNSIGNED_INT, mesh->triangles);
+	glDrawElements(GL_TRIANGLES, mesh->numTriangles*3, GL_UNSIGNED_INT, (const void*)(uintptr_t) indexOffset);
 	CHECK_GL_ERROR();
 
 	// Pass 2 to draw transparent meshes without face culling (see above for an explanation)
 	if (statusBits & STATUS_BIT_KEEPBACKFACES_2PASS)
 	{
 		// Restored glCullFace to GL_BACK, which is the default for all other meshes.
-		glCullFace(GL_BACK);	// pass 2: draw frontfaces (cull backfaces)
+		SetCullFaceMode(GL_BACK);	// pass 2: draw frontfaces (cull backfaces)
 
 		// Draw the mesh again
-		glDrawElements(GL_TRIANGLES, mesh->numTriangles * 3, GL_UNSIGNED_INT, mesh->triangles);
+		glDrawElements(GL_TRIANGLES, mesh->numTriangles * 3, GL_UNSIGNED_INT, (const void*)(uintptr_t) indexOffset);
 		CHECK_GL_ERROR();
 	}
+}
+
+static bool MeshWantsTexture(const TQ3TriMeshData* mesh)
+{
+	return gDebugMode != DEBUG_MODE_NOTEXTURES
+		&& (mesh->texturingMode & kQ3TexturingModeExt_OpacityModeMask) != kQ3TexturingModeOff;
 }
 
 static void BeginDepthPass(const MeshQueueEntry* entry)
@@ -871,35 +1729,30 @@ static void BeginDepthPass(const MeshQueueEntry* entry)
 	SetColorMask(GL_FALSE);
 
 	// Always write to depth buffer in this pass
-	SetFlag(glDepthMask, true);
+	SetDepthMask(true);
 
-	glColor4f(1,1,1,1);
-	DisableClientState(GL_COLOR_ARRAY);
-	DisableClientState(GL_NORMAL_ARRAY);
-	EnableState(GL_DEPTH_TEST);
-
-	DisableState(GL_LIGHTING);
-	DisableState(GL_FOG);
+	SetColor4f(gShading.currentColor, 1, 1, 1, 1);
+	gShading.useVertexColor = 0;
+	gShading.lighting = 0;
+	gShading.fog = 0;
+	SetAttribEnabled(kAttrib_Color, false);
+	SetAttribEnabled(kAttrib_Normal, false);
 
 	// Texture mapping
-	if (gDebugMode != DEBUG_MODE_NOTEXTURES &&
-			(mesh->texturingMode & kQ3TexturingModeExt_OpacityModeMask) != kQ3TexturingModeOff)
+	if (MeshWantsTexture(mesh))
 	{
 		GAME_ASSERT(mesh->vertexUVs);
 
-		EnableState(GL_ALPHA_TEST);
-		EnableState(GL_TEXTURE_2D);
-		EnableClientState(GL_TEXTURE_COORD_ARRAY);
+		gShading.alphaTest = true;
+		gShading.textured = 1;
 		Render_BindTexture(mesh->glTextureName);
-		glTexCoordPointer(2, GL_FLOAT, 0, mesh->vertexUVs);
-		CHECK_GL_ERROR();
+		BindAttribArray(kAttrib_TexCoord, 2, mesh->vertexUVs, sizeof(TQ3Param2D) * mesh->numPoints);
 	}
 	else
 	{
-		DisableState(GL_ALPHA_TEST);
-		DisableState(GL_TEXTURE_2D);
-		DisableClientState(GL_TEXTURE_COORD_ARRAY);
-		CHECK_GL_ERROR();
+		gShading.alphaTest = false;
+		gShading.textured = 0;
+		SetAttribEnabled(kAttrib_TexCoord, false);
 	}
 }
 
@@ -916,38 +1769,34 @@ static void BeginShadingPass(const MeshQueueEntry* entry)
 		EnvironmentMapTriMesh(mesh, entry->transform);
 
 	// Apply gouraud or null illumination
-	SetState(GL_LIGHTING,
-			!( (statusBits & STATUS_BIT_NULLSHADER) || (mesh->texturingMode & kQ3TexturingModeExt_NullShaderFlag) ));
+	gShading.lighting =
+			!( (statusBits & STATUS_BIT_NULLSHADER) || (mesh->texturingMode & kQ3TexturingModeExt_NullShaderFlag) );
 
 	// Apply fog or not
-	SetState(GL_FOG, gState.sceneHasFog && !(statusBits & STATUS_BIT_NOFOG));
+	gShading.fog = gState.sceneHasFog && !(statusBits & STATUS_BIT_NOFOG);
 
 	// Texture mapping
-	if (gDebugMode != DEBUG_MODE_NOTEXTURES &&
-			(mesh->texturingMode & kQ3TexturingModeExt_OpacityModeMask) != kQ3TexturingModeOff)
+	if (MeshWantsTexture(mesh))
 	{
-		EnableState(GL_TEXTURE_2D);
-		EnableClientState(GL_TEXTURE_COORD_ARRAY);
+		gShading.textured = 1;
 		Render_BindTexture(mesh->glTextureName);
-		glTexCoordPointer(2, GL_FLOAT, 0, (statusBits & STATUS_BIT_REFLECTIONMAP) ? gEnvMapUVs: mesh->vertexUVs);
-		CHECK_GL_ERROR();
+		const TQ3Param2D* uvs = (statusBits & STATUS_BIT_REFLECTIONMAP) ? gEnvMapUVs : mesh->vertexUVs;
+		BindAttribArray(kAttrib_TexCoord, 2, uvs, sizeof(TQ3Param2D) * mesh->numPoints);
 	}
 	else
 	{
-		DisableState(GL_TEXTURE_2D);
-		DisableClientState(GL_TEXTURE_COORD_ARRAY);
-		CHECK_GL_ERROR();
+		gShading.textured = 0;
+		SetAttribEnabled(kAttrib_TexCoord, false);
 	}
 
 	// Submit normal data if any
 	if (mesh->hasVertexNormals && !(statusBits & STATUS_BIT_NULLSHADER))
 	{
-		EnableClientState(GL_NORMAL_ARRAY);
-		glNormalPointer(GL_FLOAT, 0, mesh->vertexNormals);
+		BindAttribArray(kAttrib_Normal, 3, mesh->vertexNormals, sizeof(TQ3Vector3D) * mesh->numPoints);
 	}
 	else
 	{
-		DisableClientState(GL_NORMAL_ARRAY);
+		SetAttribEnabled(kAttrib_Normal, false);
 	}
 }
 
@@ -959,24 +1808,25 @@ static void PrepareOpaqueShading(const MeshQueueEntry* entry)
 	TQ3TexturingMode texturingMode = (mesh->texturingMode & kQ3TexturingModeExt_OpacityModeMask);
 
 	// Write to z-buffer
-	SetFlag(glDepthMask, !(statusBits & STATUS_BIT_NOZWRITE));
+	SetDepthMask(!(statusBits & STATUS_BIT_NOZWRITE));
 
 	// Enable alpha testing if the mesh's texture calls for it
-	SetState(GL_ALPHA_TEST, texturingMode == kQ3TexturingModeAlphaTest);
+	gShading.alphaTest = texturingMode == kQ3TexturingModeAlphaTest;
 
 	// Per-vertex colors
 	if (mesh->hasVertexColors)
 	{
-		EnableClientState(GL_COLOR_ARRAY);
-
-		glColorPointer(4, GL_FLOAT, 0, mesh->vertexColors);
+		gShading.useVertexColor = 1;
+		SetColor4f(gShading.vertexColorMultiplier, 1, 1, 1, 1);
+		BindAttribArray(kAttrib_Color, 4, mesh->vertexColors, sizeof(TQ3ColorRGBA) * mesh->numPoints);
 	}
 	else
 	{
-		DisableClientState(GL_COLOR_ARRAY);
+		gShading.useVertexColor = 0;
+		SetAttribEnabled(kAttrib_Color, false);
 
 		// Apply diffuse color for the entire mesh
-		glColor4f(
+		SetColor4f(gShading.currentColor,
 				mesh->diffuseColor.r * entry->mods->diffuseColor.r,
 				mesh->diffuseColor.g * entry->mods->diffuseColor.g,
 				mesh->diffuseColor.b * entry->mods->diffuseColor.b,
@@ -989,42 +1839,28 @@ static void PrepareAlphaShading(const MeshQueueEntry* entry)
 	const TQ3TriMeshData* mesh = entry->mesh;
 	const uint32_t statusBits = entry->mods->statusBits;
 
+	// No alpha testing in the blended pass
+	gShading.alphaTest = false;
+
 	// Set additive alpha blending or not
-	bool wantAdditive = !!(statusBits & STATUS_BIT_GLOW);
-	if (gState.blendFuncIsAdditive != wantAdditive)
-	{
-		if (wantAdditive)
-			glBlendFunc(GL_SRC_ALPHA, GL_ONE);
-		else
-			glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-		gState.blendFuncIsAdditive = wantAdditive;
-	}
+	SetBlendAdditive(!!(statusBits & STATUS_BIT_GLOW));
 
 	// Per-vertex colors
 	if (mesh->hasVertexColors)
 	{
-		EnableClientState(GL_COLOR_ARRAY);
-
-		// OpenGL ignores diffuse color (used for transparency) if we also send
-		// per-vertex colors. So, apply transparency to the per-vertex color array.
-		GAME_ASSERT(4 * mesh->numPoints <= (int)(sizeof(gBackupVertexColors) / sizeof(gBackupVertexColors[0])));
-		int j = 0;
-		for (int v = 0; v < mesh->numPoints; v++)
-		{
-			gBackupVertexColors[j++] = mesh->vertexColors[v].r;
-			gBackupVertexColors[j++] = mesh->vertexColors[v].g;
-			gBackupVertexColors[j++] = mesh->vertexColors[v].b;
-			gBackupVertexColors[j++] = mesh->vertexColors[v].a * entry->mods->autoFadeFactor;
-		}
-
-		glColorPointer(4, GL_FLOAT, 0, gBackupVertexColors);
+		// The fixed-function pipeline ignores the diffuse color when per-vertex colors are
+		// sent, so only the auto-fade factor applies to the vertex alpha.
+		gShading.useVertexColor = 1;
+		SetColor4f(gShading.vertexColorMultiplier, 1, 1, 1, entry->mods->autoFadeFactor);
+		BindAttribArray(kAttrib_Color, 4, mesh->vertexColors, sizeof(TQ3ColorRGBA) * mesh->numPoints);
 	}
 	else
 	{
-		DisableClientState(GL_COLOR_ARRAY);
+		gShading.useVertexColor = 0;
+		SetAttribEnabled(kAttrib_Color, false);
 
 		// Apply diffuse color for the entire mesh
-		glColor4f(
+		SetColor4f(gShading.currentColor,
 				mesh->diffuseColor.r * entry->mods->diffuseColor.r,
 				mesh->diffuseColor.g * entry->mods->diffuseColor.g,
 				mesh->diffuseColor.b * entry->mods->diffuseColor.b,
@@ -1034,13 +1870,75 @@ static void PrepareAlphaShading(const MeshQueueEntry* entry)
 
 void Render_ResetColor(void)
 {
-	DisableState(GL_BLEND);
-	DisableState(GL_ALPHA_TEST);
-	DisableState(GL_LIGHTING);
-	DisableState(GL_TEXTURE_2D);
-	DisableClientState(GL_NORMAL_ARRAY);
-	DisableClientState(GL_COLOR_ARRAY);
-	glColor4f(1, 1, 1, 1);
+	SetBlend(false);
+	gShading.alphaTest = false;
+	gShading.lighting = 0;
+	gShading.textured = 0;
+	gShading.fog = 0;
+	gShading.useVertexColor = 0;
+	SetColor4f(gShading.currentColor, 1, 1, 1, 1);
+	SetAttribEnabled(kAttrib_Normal, false);
+	SetAttribEnabled(kAttrib_Color, false);
+	SetAttribEnabled(kAttrib_TexCoord, false);
+}
+
+#pragma mark -
+
+/****************************/
+/*    DEBUG LINES           */
+/****************************/
+
+void Render_DebugLinesBegin(GLenum mode)
+{
+	GAME_ASSERT(mode == GL_LINES || mode == GL_LINE_STRIP);
+	gDebugLinesMode = mode;
+	gDebugLinesCount = 0;
+}
+
+void Render_DebugLinesVertex(float x, float y, float z)
+{
+	if (gDebugLinesCount >= DEBUG_LINES_MAX_VERTICES)
+		return;
+	float* v = &gDebugLinesBuffer[gDebugLinesCount * 3];
+	v[0] = x;
+	v[1] = y;
+	v[2] = z;
+	gDebugLinesCount++;
+}
+
+void Render_DebugLinesEnd(void)
+{
+	if (gDebugLinesCount < 2)
+		return;
+
+	ForgetCurrentTransform();
+
+	SetColorMask(GL_TRUE);
+	SetCullFace(false);
+	gShading.alphaTest = false;
+	gShading.lighting = 0;
+	gShading.textured = 0;
+	gShading.fog = 0;
+	gShading.useVertexColor = 0;
+	SetAttribEnabled(kAttrib_Normal, false);
+	SetAttribEnabled(kAttrib_Color, false);
+	SetAttribEnabled(kAttrib_TexCoord, false);
+
+	FlushShading();
+	BindAttribArray(kAttrib_Position, 3, gDebugLinesBuffer, sizeof(float) * 3 * gDebugLinesCount);
+	glDrawArrays(gDebugLinesMode, 0, gDebugLinesCount);
+	CHECK_GL_ERROR();
+
+	gDebugLinesCount = 0;
+}
+
+void Render_SetWireframe(bool wireframe)
+{
+#if !BUGDOM_GLES3
+	glPolygonMode(GL_FRONT_AND_BACK, wireframe ? GL_LINE : GL_FILL);
+#else
+	(void) wireframe;
+#endif
 }
 
 #pragma mark -
@@ -1086,43 +1984,22 @@ void Render_Enter2D_Full640x480(void)
 		glViewport(0, 0, gWindowWidth, gWindowHeight);
 	}
 
-	glMatrixMode(GL_PROJECTION);
-	glPushMatrix();
-	glLoadIdentity();
-	glOrtho(0,640,480,0,0,1000);
-	glMatrixMode(GL_MODELVIEW);
-	glPushMatrix();
-	glLoadIdentity();
+	LoadOrtho(0, 640, 480, 0, 0, 1000);
 }
 
 void Render_Enter2D_NormalizedCoordinates(float aspect)
 {
-	glMatrixMode(GL_PROJECTION);
-	glPushMatrix();
-	glLoadIdentity();
-	glOrtho(-aspect, aspect, -1, 1, 0, 1000);
-	glMatrixMode(GL_MODELVIEW);
-	glPushMatrix();
-	glLoadIdentity();
+	LoadOrtho(-aspect, aspect, -1, 1, 0, 1000);
 }
 
 void Render_Enter2D_NativeResolution(void)
 {
-	glMatrixMode(GL_PROJECTION);
-	glPushMatrix();
-	glLoadIdentity();
-	glOrtho(0, gWindowWidth, gWindowHeight, 0, 0, 1000);
-	glMatrixMode(GL_MODELVIEW);
-	glPushMatrix();
-	glLoadIdentity();
+	LoadOrtho(0, gWindowWidth, gWindowHeight, 0, 0, 1000);
 }
 
 void Render_Exit2D(void)
 {
-	glMatrixMode(GL_PROJECTION);
-	glPopMatrix();
-	glMatrixMode(GL_MODELVIEW);
-	glPopMatrix();
+	PopMatrices();
 }
 
 #pragma mark -

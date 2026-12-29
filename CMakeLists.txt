@@ -23,6 +23,7 @@ option(BUILD_SDL_FROM_SOURCE "Build SDL from source" OFF)
 option(SDL_STATIC "Static link SDL" OFF)
 
 option(SANITIZE "Build with asan/ubsan" OFF)
+option(BUGDOM_USE_GLES3 "Use OpenGL ES 3.0 instead of desktop OpenGL (Linux; for testing the mobile renderer path)" OFF)
 
 if(WIN32 OR APPLE)
 	# Don't warn
@@ -93,9 +94,14 @@ endif()
 # DEPENDENCIES
 #------------------------------------------------------------------------------
 
+list(APPEND CMAKE_MODULE_PATH "${CMAKE_SOURCE_DIR}/cmake")
 add_subdirectory(extern/Pomme)
 
-find_package(OpenGL REQUIRED)
+if(BUGDOM_USE_GLES3)
+	find_library(BUGDOM_GLESV2_LIBRARY NAMES GLESv2 REQUIRED)
+else()
+	find_package(OpenGL REQUIRED)
+endif()
 
 #------------------------------------------------------------------------------
 # EXECUTABLE TARGET
@@ -209,7 +215,13 @@ else()
 endif()
 
 # Link core dependencies
-target_link_libraries(${GAME_TARGET} PRIVATE Pomme OpenGL::GL)
+target_link_libraries(${GAME_TARGET} PRIVATE Pomme)
+if(BUGDOM_USE_GLES3)
+	target_compile_definitions(${GAME_TARGET} PRIVATE BUGDOM_USE_GLES3=1)
+	target_link_libraries(${GAME_TARGET} PRIVATE ${BUGDOM_GLESV2_LIBRARY})
+else()
+	target_link_libraries(${GAME_TARGET} PRIVATE OpenGL::GL)
+endif()
 
 # Add required frameworks for KillMacMouseAcceleration
 if(APPLE)

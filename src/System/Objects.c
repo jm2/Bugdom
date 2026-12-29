@@ -918,35 +918,35 @@ float			left,right,top,bottom,front,back;
 
 			/* DRAW TOP */
 
-		glBegin(GL_LINE_STRIP);
-		glVertex3f(left,		top,		back);
-		glVertex3f(left,		top,		front);
-		glVertex3f(right,		top,		front);
-		glVertex3f(right,		top,		back);
-		glVertex3f(left,		top,		back);
-		glEnd();
+		Render_DebugLinesBegin(GL_LINE_STRIP);
+		Render_DebugLinesVertex(left,		top,		back);
+		Render_DebugLinesVertex(left,		top,		front);
+		Render_DebugLinesVertex(right,		top,		front);
+		Render_DebugLinesVertex(right,		top,		back);
+		Render_DebugLinesVertex(left,		top,		back);
+		Render_DebugLinesEnd();
 
 			/* DRAW BOTTOM */
 
-		glBegin(GL_LINE_STRIP);
-		glVertex3f(left,		bottom,		back);
-		glVertex3f(left,		bottom,		front);
-		glVertex3f(right,		bottom,		front);
-		glVertex3f(right,		bottom,		back);
-		glVertex3f(left,		bottom,		back);
-		glEnd();
+		Render_DebugLinesBegin(GL_LINE_STRIP);
+		Render_DebugLinesVertex(left,		bottom,		back);
+		Render_DebugLinesVertex(left,		bottom,		front);
+		Render_DebugLinesVertex(right,		bottom,		front);
+		Render_DebugLinesVertex(right,		bottom,		back);
+		Render_DebugLinesVertex(left,		bottom,		back);
+		Render_DebugLinesEnd();
 
 			/* DRAW LEFT & RIGHT */
 
-		glBegin(GL_LINES);
-		glVertex3f(left,		top,		back);
-		glVertex3f(left,		bottom,		back);
-		glVertex3f(left,		top,		front);
-		glVertex3f(left,		bottom,		front);
-		glVertex3f(right,		top,		back);
-		glVertex3f(right,		bottom,		back);
-		glVertex3f(right,		top,		front);
-		glVertex3f(right,		bottom,		front);
-		glEnd();
+		Render_DebugLinesBegin(GL_LINES);
+		Render_DebugLinesVertex(left,		top,		back);
+		Render_DebugLinesVertex(left,		bottom,		back);
+		Render_DebugLinesVertex(left,		top,		front);
+		Render_DebugLinesVertex(left,		bottom,		front);
+		Render_DebugLinesVertex(right,		top,		back);
+		Render_DebugLinesVertex(right,		bottom,		back);
+		Render_DebugLinesVertex(right,		top,		front);
+		Render_DebugLinesVertex(right,		bottom,		front);
+		Render_DebugLinesEnd();
 	}
 }

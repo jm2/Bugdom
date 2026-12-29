@@ -58,6 +58,7 @@ extern "C"
 #include "tga.h"
 #include "tween.h"
 #include "mousesmoothing.h"
+#include "smoketest.h"
 #include "frustumculling.h"
 #include "structformats.h"
 

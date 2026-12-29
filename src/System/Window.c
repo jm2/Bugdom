@@ -309,5 +309,5 @@ void SetFullscreenMode(bool enforceDisplayPref)
 		SDL_SyncWindow(gSDLWindow);
 	}
 
-	SDL_GL_SetSwapInterval(gGamePrefs.vsync);
+	Render_SetSwapInterval(gGamePrefs.vsync);
 }

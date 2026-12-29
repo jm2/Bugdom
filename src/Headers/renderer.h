@@ -1,7 +1,7 @@
 #pragma once
 
 #include <QD3D.h>
-#include <SDL3/SDL_opengl.h>
+#include "gl_support.h"
 
 #if _DEBUG
 #define CHECK_GL_ERROR()												\
@@ -153,6 +153,52 @@ void Render_EndFrame(void);
 void Render_SetViewport(int x, int y, int w, int h);
 
 void Render_ResetColor(void);
+
+#pragma mark -
+
+// Fixed-function pipeline emulation: camera matrices and lights.
+// The projection and view matrices are QD3D (row-vector) matrices; their raw
+// memory is already in OpenGL column-major order.
+void Render_SetProjectionMatrix(const TQ3Matrix4x4* projection);
+void Render_SetViewMatrix(const TQ3Matrix4x4* worldToView);
+
+// Scene ambient light (GL_LIGHT_MODEL_AMBIENT equivalent). Defaults to 0.2 gray.
+void Render_SetAmbientLight(const TQ3ColorRGB* ambient);
+
+// Number of enabled directional fill lights (0..MAX_FILL_LIGHTS).
+void Render_SetNumFillLights(int numLights);
+
+// Like glLightfv(GL_POSITION) for a directional light: the direction is the QD3D
+// fill direction (pointing from the light into the scene). It is transformed by
+// the current view matrix at the time of the call.
+void Render_SetFillLightDirection(int lightIndex, const TQ3Vector3D* fillDirection);
+
+void Render_SetFillLightColor(int lightIndex, const TQ3ColorRGB* diffuse);
+
+#pragma mark -
+
+// Minimal immediate-mode emulation for debug overlays (collision boxes, splines).
+// Lines are drawn untextured, unlit and unfogged in world space with the current
+// view matrix. mode is GL_LINES or GL_LINE_STRIP.
+void Render_DebugLinesBegin(GLenum mode);
+void Render_DebugLinesVertex(float x, float y, float z);
+void Render_DebugLinesEnd(void);
+
+// Wireframe debug mode (desktop GL only; no-op on OpenGL ES).
+void Render_SetWireframe(bool wireframe);
+
+// Returns true if the GL context is current and drawing is allowed (false while an
+// app is backgrounded on mobile).
+bool Render_CanDraw(void);
+
+// Presents the frame (SDL_GL_SwapWindow, or ANGLE's EGL swap on iOS).
+void Render_SwapWindow(void);
+
+// App lifecycle hooks (mobile backgrounding).
+void Render_WillEnterBackground(void);
+void Render_DidEnterForeground(void);
+
+void Render_SetSwapInterval(int interval);
 
 #pragma mark -
 
