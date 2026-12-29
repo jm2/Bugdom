@@ -12,9 +12,7 @@ import unittest
 sys.dont_write_bytecode = True
 ROOT = Path(sys.argv[1]).resolve()
 sys.argv = sys.argv[:1]
-# Workflow changes awaiting a maintainer's move into .github/workflows/ take precedence.
-RELEASE_WORKFLOW = next(path for path in (ROOT / ".github/pending-workflows/ReleaseBuilds.yml",
-                                          ROOT / ".github/workflows/ReleaseBuilds.yml") if path.exists())
+RELEASE_WORKFLOW = ROOT / ".github/workflows/ReleaseBuilds.yml"
 spec = importlib.util.spec_from_file_location("release", ROOT / "packaging/Release.py")
 release = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(release)

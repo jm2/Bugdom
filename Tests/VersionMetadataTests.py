@@ -71,9 +71,7 @@ def main() -> None:
     require_text(root / "build.py", "version.properties")
     require_text(root / "build_ios.sh", "version.properties")
     require_text(root / "build_tvos.sh", "version.properties")
-    pending_workflow = root / ".github/pending-workflows/ReleaseBuilds.yml"
-    require_text(pending_workflow if pending_workflow.exists() else root / ".github/workflows/ReleaseBuilds.yml",
-                 "version.properties")
+    require_text(root / ".github/workflows/ReleaseBuilds.yml", "version.properties")
 
     gradle = (root / "AndroidBuild/app/build.gradle").read_text(encoding="utf-8")
     for key in ("GAME_VERSION", "ANDROID_VERSION_CODE"):
