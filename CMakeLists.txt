@@ -323,3 +323,65 @@ endif()
 
 # Copy documentation to output folder
 configure_file(${CMAKE_SOURCE_DIR}/packaging/ReadMe.txt.in ${CMAKE_CURRENT_BINARY_DIR}/ReadMe.txt)
+
+#------------------------------------------------------------------------------
+# TESTS (ctest)
+#------------------------------------------------------------------------------
+
+# Unit tests for GL-free game logic, plus headless smoke runs of the real game.
+# Not built when cross-compiling for phones, tablets or Apple TV.
+if(NOT (ANDROID OR IOS OR CMAKE_SYSTEM_NAME STREQUAL "tvOS"))
+	option(BUGDOM_BUILD_TESTS "Build unit tests (ctest)" ON)
+else()
+	set(BUGDOM_BUILD_TESTS OFF)
+endif()
+
+if(BUGDOM_BUILD_TESTS)
+	enable_testing()
+
+	function(bugdom_add_unit_test name)
+		add_executable(${name} ${ARGN})
+		target_include_directories(${name} PRIVATE ${GAME_SRCDIR}/Headers)
+		if(NOT SDL_STATIC)
+			target_link_libraries(${name} PRIVATE SDL3::SDL3)
+		else()
+			target_link_libraries(${name} PRIVATE SDL3::SDL3-static)
+		endif()
+		if(NOT APPLE AND NOT WIN32)
+			target_link_libraries(${name} PRIVATE m)
+		endif()
+		if(NOT MSVC)
+			target_compile_options(${name} PRIVATE -Wall -Wextra -Wno-unknown-pragmas -Werror=implicit-function-declaration)
+			if(SANITIZE)
+				target_compile_options(${name} PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer)
+				target_link_options(${name} PRIVATE -fsanitize=address,undefined)
+			endif()
+		endif()
+		if(WIN32)
+			# Make SDL3.dll findable when ctest runs the test
+			add_custom_command(TARGET ${name} POST_BUILD
+				COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_RUNTIME_DLLS:${name}> $<TARGET_FILE_DIR:${name}>
+				COMMAND_EXPAND_LISTS)
+		endif()
+		add_test(NAME ${name} COMMAND ${name})
+	endfunction()
+
+	bugdom_add_unit_test(TouchControlsTests
+		${CMAKE_SOURCE_DIR}/Tests/TouchControlsTests.c
+		${GAME_SRCDIR}/System/TouchControls.c)
+
+	bugdom_add_unit_test(RendererMathTests
+		${CMAKE_SOURCE_DIR}/Tests/RendererMathTests.c
+		${GAME_SRCDIR}/QD3D/RendererMath.c)
+
+	# Headless startup/level/menu smoke runs (needs Python 3 and a software GL driver)
+	find_package(Python3 COMPONENTS Interpreter QUIET)
+	if(Python3_FOUND AND NOT WIN32 AND NOT APPLE)
+		add_test(NAME StartupSmokeTests
+			COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/Tests/StartupSmokeTests.py $<TARGET_FILE:${GAME_TARGET}>)
+		add_test(NAME StartupSmokeTestsTouch
+			COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/Tests/StartupSmokeTests.py $<TARGET_FILE:${GAME_TARGET}>
+				--touch --levels 0,5 --screens settings,paused)
+		set_tests_properties(StartupSmokeTests StartupSmokeTestsTouch PROPERTIES LABELS smoke TIMEOUT 900)
+	endif()
+endif()

@@ -1997,6 +1997,11 @@ void Render_Enter2D_NativeResolution(void)
 	LoadOrtho(0, gWindowWidth, gWindowHeight, 0, 0, 1000);
 }
 
+void Render_Enter2D_Custom(float left, float right, float bottom, float top)
+{
+	LoadOrtho(left, right, bottom, top, 0, 1000);
+}
+
 void Render_Exit2D(void)
 {
 	PopMatrices();

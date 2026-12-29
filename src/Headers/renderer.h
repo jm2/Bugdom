@@ -231,6 +231,9 @@ void Render_Enter2D_NormalizedCoordinates(float aspect);
 
 void Render_Enter2D_NativeResolution(void);
 
+// Arbitrary orthographic 2D space (glOrtho semantics: pass bottom > top for +Y down).
+void Render_Enter2D_Custom(float left, float right, float bottom, float top);
+
 void Render_Exit2D(void);
 
 #pragma mark -

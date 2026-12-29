@@ -389,6 +389,10 @@ short		i;
 		
 	gEnteringName = true;
 
+	// Receive typed characters (SDL3 delivers SDL_EVENT_TEXT_INPUT only while text input
+	// is active); on phones and tablets this also brings up the on-screen keyboard.
+	SDL_StartTextInput(gSDLWindow);
+
 	float keyRepeatTimer = 0;
 	char newKey = '\0';
 		
@@ -455,6 +459,15 @@ short		i;
 			canRepeat = false;
 		}
 
+		// Tapping the screen brings the on-screen keyboard back if it was dismissed
+		if (FlushMouseButtonPress()
+			&& SDL_HasScreenKeyboardSupport()
+			&& !SDL_ScreenKeyboardShown(gSDLWindow))
+		{
+			SDL_StopTextInput(gSDLWindow);
+			SDL_StartTextInput(gSDLWindow);
+		}
+
 
 		if (newKey)
 		{
@@ -491,6 +504,7 @@ short		i;
 
 			/* CLEANUP */
 
+	SDL_StopTextInput(gSDLWindow);
 	DeleteAllObjects();
 	gEnteringName = false;
 }

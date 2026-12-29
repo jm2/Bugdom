@@ -95,6 +95,13 @@ static void Boot(int argc, char** argv)
 	// Load game prefs before starting
 	InitPrefs();
 
+	// Touch is handled by the game's own overlay (TouchInput.c): don't let SDL turn
+	// touches into mouse clicks (which would also kick in-game), nor the mouse or
+	// pens into touches. Pens still drive the menus as a mouse.
+	SDL_SetHint(SDL_HINT_TOUCH_MOUSE_EVENTS, "0");
+	SDL_SetHint(SDL_HINT_MOUSE_TOUCH_EVENTS, "0");
+	SDL_SetHint(SDL_HINT_PEN_TOUCH_EVENTS, "0");
+
 retryVideo:
 	// Initialize SDL video subsystem
 	if (!SDL_Init(SDL_INIT_VIDEO))

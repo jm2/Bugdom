@@ -39,7 +39,7 @@ static void ReadDataFromPlayfieldFile(void);
 
 // Bump this every time prefs struct changes
 // Note: this will reset user prefs!
-const char PREFS_HEADER_STRING[PREFS_HEADER_LENGTH+1] = "NewBugdomPrefs06";
+const char PREFS_HEADER_STRING[PREFS_HEADER_LENGTH+1] = "NewBugdomPrefs07";
 
 
 		/* PLAYFIELD HEADER */

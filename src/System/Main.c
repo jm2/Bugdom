@@ -10,6 +10,7 @@
 /****************************/
 
 #include "game.h"
+#include "touch_controls.h"
 
 
 /****************************/
@@ -243,6 +244,10 @@ void InitPrefs(void)
 	gGamePrefs.vsync				= true;
 	gGamePrefs.antialiasingLevel	= 0;
 	gGamePrefs.displayNumMinus1		= 0;
+	gGamePrefs.touchOverlayMode		= kTouchOverlayMode_Auto;
+	gGamePrefs.touchStickLayout		= kTouchStickLayout_Fixed;
+	gGamePrefs.touchOpacity			= kTouchOpacity_Medium;
+	gGamePrefs.touchScale			= TouchControls_GetDefaultScale();
 
 	LoadPrefs(&gGamePrefs);							// attempt to read from prefs file		
 
@@ -355,6 +360,7 @@ float fps;
 	MakeFadeEvent(true);
 
 	ResetInputState();
+	ConsumePendingBackgroundPause();				// drop a stale flag left over from loading
 
 		/******************/
 		/* MAIN GAME LOOP */
@@ -394,7 +400,9 @@ float fps;
 
 			/* SEE IF PAUSE GAME */
 
-		if (GetNewKeyState(kKey_Pause) || IsCmdQPressed())		// see if pause/abort
+		Boolean backgroundPause = ConsumePendingBackgroundPause();		// app went to the background (mobile)
+
+		if (GetNewKeyState(kKey_Pause) || IsCmdQPressed() || backgroundPause)		// see if pause/abort
 		{
 			CaptureMouse(false);
 			DoPaused();
@@ -836,6 +844,7 @@ static void DoSmokeTest(void)
 		gLevelType = gLevelTable[gRealLevel].levelType;
 		gAreaNum = gLevelTable[gRealLevel].areaNum;
 		InitArea();
+		gIsInGame = true;									// as in PlayArea
 		QD3D_DrawScene(gGameViewInfoPtr, DrawTerrain);
 		DoPaused();
 	}
@@ -869,6 +878,7 @@ unsigned long	someLong;
 	TryOpenGamepad(true);
 
 	ToolBoxInit();
+	InstallInputEventWatch();
 
 			/* INIT SOME OF MY STUFF */
 

@@ -694,7 +694,7 @@ static void DrawNitroGauge(int arcSpan)
 				fillColor = 0x000000FF;
 			}
 
-			outRow[x] = UnpackU32BE(&fillColor);
+			outRow[x] = SDL_Swap32BE(fillColor);
 
 			x++;
 		}
@@ -1036,7 +1036,7 @@ void LoseHealth(float amount)
 
 static void FillInfobarRect(const Rect r, uint32_t fillColor)
 {
-	fillColor = UnpackU32BE(&fillColor);
+	fillColor = SDL_Swap32BE(fillColor);
 
 	uint32_t* dst = GetInfobarTextureOffset(r.left, r.top);
 

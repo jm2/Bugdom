@@ -318,6 +318,8 @@ void QD3D_DrawScene(QD3DSetupOutputType *setupInfo, void (*drawRoutine)(const QD
 		}
 	}
 
+	TouchInput_DrawOverlay();		// on-screen touch controls, over everything
+
 	Render_EndFrame();
 
 	Smoke_OnFrameRendered();

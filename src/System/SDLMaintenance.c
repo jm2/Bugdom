@@ -81,10 +81,13 @@ void DoSDLMaintenance(void)
 
 	// Reset these on every new frame
 	gTypedAsciiKey = '\0';
+	TouchInput_BeginEventPump();
 
 	SDL_Event event;
 	while (SDL_PollEvent(&event))
 	{
+		TouchInput_HandleEvent(&event);
+
 		switch (event.type)
 		{
 			case SDL_EVENT_QUIT:
