@@ -44,7 +44,7 @@ static fs::path FindGameData(const char* executablePath)
 		char* prefPath = SDL_GetPrefPath("Pangea Software", GAME_NAME);
 		if (!prefPath)
 			throw std::runtime_error("Couldn't locate Android internal storage.");
-		dataPath = fs::path(prefPath) / "Data";
+		dataPath = AndroidAssetExtractionRoot(fs::path(prefPath)) / "Data";
 		SDL_free(prefPath);
 		attemptNum = 99;		// no fallbacks
 		goto verify;
@@ -126,7 +126,7 @@ static void Boot(int argc, char** argv)
 		char* prefPath = SDL_GetPrefPath("Pangea Software", GAME_NAME);
 		if (!prefPath)
 			throw std::runtime_error("Couldn't locate Android internal storage.");
-		fs::path assetRoot(prefPath);
+		const fs::path assetRoot = AndroidAssetExtractionRoot(fs::path(prefPath));
 		SDL_free(prefPath);
 		ExtractAndroidAssets(assetRoot);
 	}
