@@ -17,6 +17,7 @@
 //   BUGDOM_SMOKE_DUMP=<path.ppm>     Write one rendered frame as a binary PPM.
 //   BUGDOM_SMOKE_DUMP_FRAME=<n>      Which frame to dump (default: the last one).
 //   BUGDOM_SMOKE_TOUCH=1             Force the touch-control overlay to be visible.
+//   BUGDOM_SMOKE_CURSOR=1            Draw the gamepad menu cursor used where there's no system cursor.
 //   BUGDOM_SMOKE_WIDTH / _HEIGHT     Window size (default 960x540).
 //
 // Smoke mode also pins the frame rate to 30 fps, seeds the RNG with 0, and disables
@@ -31,6 +32,7 @@ typedef struct
 	int		dumpFrame;
 	char	dumpPath[1024];
 	bool	forceTouchOverlay;
+	bool	forceSoftwareCursor;
 	int		width;
 	int		height;
 	int		frameCounter;

@@ -22,7 +22,7 @@
 /****************************/
 
 #define TOUCH_ATLAS_PATH				":Images:TouchControls.tga"
-#define MAX_OVERLAY_QUADS				(TOUCH_MAX_LAYOUT_BUTTONS + 2)
+#define MAX_OVERLAY_QUADS				(TOUCH_MAX_LAYOUT_BUTTONS + 3)		// + stick ring, stick nub, cursor
 
 // Camera swivel per logical unit of horizontal drag (a drag across half the
 // screen height turns the camera around by ~180 degrees).
@@ -567,14 +567,22 @@ static void SubmitSprite(int* quadCount, TouchSpriteId sprite, float cx, float c
 
 void TouchInput_DrawOverlay(void)
 {
-	if (!TouchInput_IsOverlayVisible())
-		return;
+	float cursorX = 0;
+	float cursorY = 0;
+	bool drawCursor = GetSoftwareCursorPosition(&cursorX, &cursorY);
+	bool drawControls = TouchInput_IsOverlayVisible();
 
-	if (!gTouchLayoutValid)
-		RefreshTouchLayout();
+	if (drawControls)
+	{
+		if (!gTouchLayoutValid)
+			RefreshTouchLayout();
 
-	// Nothing to draw on menus that don't offer a Back button
-	if (gTouchLayout.numButtons == 0 && !gTouchLayout.stick.enabled)
+		// Nothing to draw on menus that don't offer a Back button
+		if (gTouchLayout.numButtons == 0 && !gTouchLayout.stick.enabled)
+			drawControls = false;
+	}
+
+	if (!drawControls && !drawCursor)
 		return;
 
 	if (!LoadTouchAtlas())
@@ -586,14 +594,20 @@ void TouchInput_DrawOverlay(void)
 	const float kPressedTint = 1.0f;
 	int quadCount = 0;
 
-	float lw = gTouchLayout.logicalWidth;
-	float lh = gTouchLayout.logicalHeight;
+	float lw = 0;
+	float lh = 0;
+	GetWindowLogicalSize(&lw, &lh);
+	if (drawControls)
+	{
+		lw = gTouchLayout.logicalWidth;
+		lh = gTouchLayout.logicalHeight;
+	}
 
 	Render_SetViewport(0, 0, gWindowWidth, gWindowHeight);
 	Render_Enter2D_Custom(-lw * 0.5f, lw * 0.5f, lh * 0.5f, -lh * 0.5f);
 
 	// Movement stick
-	if (gTouchLayout.stick.enabled)
+	if (drawControls && gTouchLayout.stick.enabled)
 	{
 		const TouchStickSpec* st = &gTouchLayout.stick;
 		const bool active = gTouchState.stickFingerActive;
@@ -614,7 +628,7 @@ void TouchInput_DrawOverlay(void)
 	}
 
 	// Buttons
-	for (int i = 0; i < gTouchLayout.numButtons; i++)
+	for (int i = 0; drawControls && i < gTouchLayout.numButtons; i++)
 	{
 		const TouchButtonSpec* btn = &gTouchLayout.buttons[i];
 		bool pressed = gTouchState.controlPressed[btn->control];
@@ -631,6 +645,14 @@ void TouchInput_DrawOverlay(void)
 		}
 
 		SubmitSprite(&quadCount, btn->sprite, btn->cx, btn->cy, diameter, alpha, tint, kDrawOrder_UI);
+	}
+
+	// Gamepad menu pointer (the sprite's center is the arrow's tip)
+	if (drawCursor && gWindowWidth > 0 && gWindowHeight > 0)
+	{
+		float lx = (cursorX / gWindowWidth - 0.5f) * lw;
+		float ly = (cursorY / gWindowHeight - 0.5f) * lh;
+		SubmitSprite(&quadCount, kTouchSprite_Cursor, lx, ly, 52.0f, fade, 1.0f, kDrawOrder_DebugUI);
 	}
 
 	Render_FlushQueue();

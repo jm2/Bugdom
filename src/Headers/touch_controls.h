@@ -93,6 +93,7 @@ typedef enum
 	kTouchSprite_ZoomIn,
 	kTouchSprite_ZoomOut,
 	kTouchSprite_Back,
+	kTouchSprite_Cursor,		// Menu pointer for gamepads on platforms without a system cursor (tip at the sprite's center)
 	NUM_TOUCH_SPRITES
 } TouchSpriteId;
 

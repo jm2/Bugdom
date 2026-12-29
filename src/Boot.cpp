@@ -9,6 +9,14 @@
 #include "PommeInit.h"
 #include "PommeFiles.h"
 
+#if defined(__ANDROID__)
+#include "asset_extract.h"
+#endif
+
+#if defined(SDL_PLATFORM_TVOS)
+#include "tvos_storage.h"
+#endif
+
 extern "C"
 {
 	#include "game.h"
@@ -30,6 +38,19 @@ static fs::path FindGameData(const char* executablePath)
 
 	int attemptNum = 0;
 
+#if defined(__ANDROID__)
+	// Assets were extracted from the APK into internal storage (see ExtractAndroidAssets)
+	{
+		char* prefPath = SDL_GetPrefPath("Pangea Software", GAME_NAME);
+		if (!prefPath)
+			throw std::runtime_error("Couldn't locate Android internal storage.");
+		dataPath = fs::path(prefPath) / "Data";
+		SDL_free(prefPath);
+		attemptNum = 99;		// no fallbacks
+		goto verify;
+	}
+#endif
+
 #if !(__APPLE__)
 	attemptNum++;		// skip macOS special case #0
 #endif
@@ -40,9 +61,13 @@ static fs::path FindGameData(const char* executablePath)
 tryAgain:
 	switch (attemptNum)
 	{
-		case 0:			// special case for macOS app bundles
+		case 0:			// special case for Apple app bundles
 			dataPath = executablePath;
+#if defined(SDL_PLATFORM_IOS)	// iOS and tvOS bundles are flat
+			dataPath = dataPath.parent_path() / "Data";
+#else
 			dataPath = dataPath.parent_path().parent_path() / "Resources";
+#endif
 			break;
 
 		case 1:
@@ -58,6 +83,9 @@ tryAgain:
 			throw std::runtime_error("Couldn't find the Data folder.");
 	}
 
+#if defined(__ANDROID__)
+verify:
+#endif
 	attemptNum++;
 
 	dataPath = dataPath.lexically_normal();
@@ -92,6 +120,37 @@ static void Boot(int argc, char** argv)
 	// Headless smoke-test configuration (see smoketest.h)
 	Smoke_ReadEnvironment();
 
+#if defined(__ANDROID__)
+	// Copy the game's assets out of the APK (only when they changed since the last launch)
+	{
+		char* prefPath = SDL_GetPrefPath("Pangea Software", GAME_NAME);
+		if (!prefPath)
+			throw std::runtime_error("Couldn't locate Android internal storage.");
+		fs::path assetRoot(prefPath);
+		SDL_free(prefPath);
+		ExtractAndroidAssets(assetRoot);
+	}
+#endif
+
+#if defined(SDL_PLATFORM_TVOS)
+	// tvOS apps can't write to Library/Preferences. Keep prefs, saves and scores in the
+	// Caches folder (which the system may purge), mirrored into NSUserDefaults.
+	{
+		char* cachePath = SDL_GetPrefPath("Pangea Software", GAME_NAME);
+		if (!cachePath)
+			throw std::runtime_error("Couldn't locate tvOS storage.");
+		fs::path root(cachePath);
+		SDL_free(cachePath);
+
+		fs::path userFiles = root / PREFS_FOLDER_NAME;
+		auto userFiles8 = userFiles.u8string();
+		TVOSStorage_RestoreFiles((const char*) userFiles8.c_str());
+
+		FSSpec spec = Pomme::Files::HostPathToFSSpec(userFiles);	// parID = the folder containing PREFS_FOLDER_NAME
+		SetPrefsFolderLocation(spec.vRefNum, spec.parID, (const char*) userFiles8.c_str());
+	}
+#endif
+
 	// Load game prefs before starting
 	InitPrefs();
 
@@ -102,7 +161,18 @@ static void Boot(int argc, char** argv)
 	SDL_SetHint(SDL_HINT_MOUSE_TOUCH_EVENTS, "0");
 	SDL_SetHint(SDL_HINT_PEN_TOUCH_EVENTS, "0");
 
+#if BUGDOM_MOBILE
+	// Landscape only; the game is drawn for a 4:3 to 21:9 wide screen
+	SDL_SetHint(SDL_HINT_ORIENTATIONS, "LandscapeLeft LandscapeRight");
+#endif
+#if defined(SDL_PLATFORM_TVOS)
+	// Let the Siri Remote's Menu button reach the game (it's our "back"/pause button)
+	SDL_SetHint(SDL_HINT_TV_REMOTE_AS_JOYSTICK, "1");
+#endif
+
+#if !defined(BUGDOM_IOS_ANGLE)
 retryVideo:
+#endif
 	// Initialize SDL video subsystem
 	if (!SDL_Init(SDL_INIT_VIDEO))
 	{
@@ -112,7 +182,11 @@ retryVideo:
 	// Create window
 	// The renderer is shader-based: OpenGL ES 3.0 on mobile (and in BUGDOM_USE_GLES3
 	// test builds), 4.1 core on macOS (the highest Apple ships), 3.3 core elsewhere.
-#if BUGDOM_GLES3
+	// On iOS, ES 3.0 runs over ANGLE's Metal backend (see GLContextANGLE.m), which
+	// creates its own EGL context on a Metal-backed window.
+#if defined(BUGDOM_IOS_ANGLE)
+	// (no GL attributes: ANGLE picks its own config)
+#elif BUGDOM_GLES3
 	SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_ES);
 	SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
 	SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 0);
@@ -130,14 +204,18 @@ retryVideo:
 	SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
 	SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 3);
 #endif
+#if !defined(BUGDOM_IOS_ANGLE)
 	SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 24);
+#endif
 
 	gCurrentAntialiasingLevel = gGamePrefs.antialiasingLevel;
+#if !defined(BUGDOM_IOS_ANGLE)
 	if (gCurrentAntialiasingLevel != 0)
 	{
 		SDL_GL_SetAttribute(SDL_GL_MULTISAMPLEBUFFERS, 1);
 		SDL_GL_SetAttribute(SDL_GL_MULTISAMPLESAMPLES, 1 << gCurrentAntialiasingLevel);
 	}
+#endif
 
 	// Determine display
 	SDL_DisplayID display = gGamePrefs.displayNumMinus1 + 1;
@@ -157,12 +235,26 @@ retryVideo:
 		initialHeight = gSmoke.height;
 	}
 
+#if defined(BUGDOM_IOS_ANGLE)
+	const SDL_WindowFlags windowFlags = SDL_WINDOW_METAL | SDL_WINDOW_FULLSCREEN | SDL_WINDOW_HIGH_PIXEL_DENSITY;
+#elif BUGDOM_MOBILE
+	const SDL_WindowFlags windowFlags = SDL_WINDOW_OPENGL | SDL_WINDOW_FULLSCREEN | SDL_WINDOW_HIGH_PIXEL_DENSITY;
+#else
+	const SDL_WindowFlags windowFlags = SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY;
+#endif
+
 	gSDLWindow = SDL_CreateWindow(
 		GAME_FULL_NAME " " GAME_VERSION,
 		initialWidth,
 		initialHeight,
-		SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY);
+		windowFlags);
 
+#if defined(BUGDOM_IOS_ANGLE)
+	if (!gSDLWindow)
+	{
+		throw std::runtime_error("Couldn't create SDL window.");
+	}
+#else
 	MoveToPreferredDisplay();
 
 	if (!gSDLWindow)
@@ -181,6 +273,7 @@ retryVideo:
 			throw std::runtime_error("Couldn't create SDL window.");
 		}
 	}
+#endif
 
 	// Find path to game data folder
 	fs::path dataPath = FindGameData(executablePath);

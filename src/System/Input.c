@@ -35,6 +35,8 @@ typedef struct KeyBinding
 static struct
 {
 	TQ3Point2D pos;
+	TQ3Point2D lastMouse;		// mouse (or touch pointer) position seen on the previous frame
+	bool active;				// a pointer-driven screen is up (between Init/ShutdownAnalogCursor)
 	bool didMove;
 	bool steeredByThumbstick;
 } gAnalogCursor;
@@ -756,11 +758,53 @@ void InitAnalogCursor(void)
 	SDL_memset(&gAnalogCursor, 0, sizeof(gAnalogCursor));
 
 	gAnalogCursor.pos = GetMousePosition();
+	gAnalogCursor.lastMouse = gAnalogCursor.pos;
+	gAnalogCursor.active = true;
+
+#if BUGDOM_MOBILE
+	// No mouse here: start a gamepad-steered cursor mid-screen rather than in a corner
+	float touchX, touchY;
+	if (!TouchInput_GetPointerPosition(&touchX, &touchY))
+	{
+		gAnalogCursor.pos = (TQ3Point2D) { gWindowWidth * 0.5f, gWindowHeight * 0.5f };
+	}
+#endif
 }
 
 void ShutdownAnalogCursor(void)
 {
+	gAnalogCursor.active = false;
 	SDL_HideCursor();
+}
+
+bool GetSoftwareCursorPosition(float* outX, float* outY)
+{
+	if (gSmoke.active && gSmoke.forceSoftwareCursor && gAnalogCursor.active)
+	{
+		if (outX) *outX = gAnalogCursor.pos.x;
+		if (outY) *outY = gAnalogCursor.pos.y;
+		return true;
+	}
+
+#if BUGDOM_MOBILE
+	// Phones, tablets and Apple TV have no system cursor: the touch overlay draws one
+	// while a gamepad (or the Siri Remote) steers the analog cursor.
+	if (!gAnalogCursor.active || TouchInput_IsPointerActive())
+		return false;
+
+	#if !defined(SDL_PLATFORM_TVOS)
+	if (!gAnalogCursor.steeredByThumbstick)		// touch players tap directly; no cursor needed
+		return false;
+	#endif
+
+	if (outX) *outX = gAnalogCursor.pos.x;
+	if (outY) *outY = gAnalogCursor.pos.y;
+	return true;
+#else
+	(void) outX;
+	(void) outY;
+	return false;
+#endif
 }
 
 bool MoveAnalogCursor(int* outMouseX, int* outMouseY)
@@ -775,8 +819,22 @@ bool MoveAnalogCursor(int* outMouseX, int* outMouseY)
 
 	TQ3Vector2D thumbstick = GetThumbStickVector(false);
 
+	// The d-pad steers the cursor too (Apple TV gamepads, controllers without a good stick)
+	if (gSDLGamepad && thumbstick.x == 0 && thumbstick.y == 0)
+	{
+		thumbstick.x = (float) SDL_GetGamepadButton(gSDLGamepad, SDL_GAMEPAD_BUTTON_DPAD_RIGHT)
+					 - (float) SDL_GetGamepadButton(gSDLGamepad, SDL_GAMEPAD_BUTTON_DPAD_LEFT);
+		thumbstick.y = (float) SDL_GetGamepadButton(gSDLGamepad, SDL_GAMEPAD_BUTTON_DPAD_DOWN)
+					 - (float) SDL_GetGamepadButton(gSDLGamepad, SDL_GAMEPAD_BUTTON_DPAD_UP);
+		thumbstick.x *= 0.75f;
+		thumbstick.y *= 0.75f;
+	}
+
+	// Compare against the mouse position seen last frame, not the cursor: where the mouse
+	// can't be warped (Apple TV, phones), the cursor would otherwise snap back every frame.
 	TQ3Point2D newMouse = GetMousePosition();
-	bool mouseMoved = gAnalogCursor.pos.x != newMouse.x || gAnalogCursor.pos.y != newMouse.y;
+	bool mouseMoved = gAnalogCursor.lastMouse.x != newMouse.x || gAnalogCursor.lastMouse.y != newMouse.y;
+	gAnalogCursor.lastMouse = newMouse;
 
 	float speed = 300;
 	if (gWindowWidth > gWindowHeight)
@@ -790,7 +848,7 @@ bool MoveAnalogCursor(int* outMouseX, int* outMouseY)
 		gAnalogCursor.didMove = true;
 		gAnalogCursor.pos = newMouse;
 	}
-	else if (thumbstick.x != 0 && thumbstick.y != 0)
+	else if (thumbstick.x != 0 || thumbstick.y != 0)
 	{
 		gAnalogCursor.steeredByThumbstick = true;
 		gAnalogCursor.didMove = true;
@@ -804,7 +862,14 @@ bool MoveAnalogCursor(int* outMouseX, int* outMouseY)
 		if (gAnalogCursor.pos.x > gWindowWidth-1) gAnalogCursor.pos.x = gWindowWidth-1;
 		if (gAnalogCursor.pos.y > gWindowHeight-1) gAnalogCursor.pos.y = gWindowHeight-1;
 
-		SDL_WarpMouseInWindow(gSDLWindow, (int) gAnalogCursor.pos.x, (int) gAnalogCursor.pos.y);
+		// pos is in pixels; the warp wants window coordinates (points on Retina screens)
+		int windowW = 1;
+		int windowH = 1;
+		SDL_GetWindowSize(gSDLWindow, &windowW, &windowH);
+		SDL_WarpMouseInWindow(gSDLWindow,
+			gAnalogCursor.pos.x * windowW / SDL_max(1, gWindowWidth),
+			gAnalogCursor.pos.y * windowH / SDL_max(1, gWindowHeight));
+		gAnalogCursor.lastMouse = GetMousePosition();		// don't mistake our own warp for mouse movement
 	}
 
 	if (outMouseX)

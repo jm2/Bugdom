@@ -256,6 +256,10 @@ int GetNumDisplays(void)
 
 void MoveToPreferredDisplay(void)
 {
+#if BUGDOM_MOBILE
+	return;		// single display
+#endif
+
 	SDL_DisplayID currentDisplay = SDL_GetDisplayForWindow(gSDLWindow);
 	SDL_DisplayID desiredDisplay = gGamePrefs.displayNumMinus1 + 1;
 
@@ -278,6 +282,14 @@ void MoveToPreferredDisplay(void)
 
 void SetFullscreenMode(bool enforceDisplayPref)
 {
+#if BUGDOM_MOBILE
+	// Phones, tablets and TVs: always fullscreen on the one display
+	(void) enforceDisplayPref;
+	SDL_SetWindowFullscreen(gSDLWindow, true);
+	Render_SetSwapInterval(gGamePrefs.vsync);
+	return;
+#endif
+
 	if (!gGamePrefs.fullscreen)
 	{
 		SDL_SetWindowFullscreen(gSDLWindow, 0);

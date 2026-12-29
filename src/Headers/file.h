@@ -67,8 +67,17 @@ typedef struct
 
 //=================================================
 
+#define PREFS_FOLDER_NAME "Bugdom"		// subfolder of the preferences folder holding prefs, saves and scores
+
 void InitPrefsFolder(bool createIt);
 OSErr MakePrefsFSSpec(const char* filename, bool createFolder, FSSpec* spec);
+
+// Use this folder (which contains PREFS_FOLDER_NAME) instead of the system preferences folder.
+// userFilesHostPath is the host path of PREFS_FOLDER_NAME itself (tvOS backups).
+void SetPrefsFolderLocation(short vRefNum, long dirID, const char* userFilesHostPath);
+
+// Call after creating, rewriting or deleting a file in PREFS_FOLDER_NAME.
+void NoteUserFileChanged(const char* filename);
 
 extern	SkeletonDefType *LoadSkeletonFile(short skeletonType);
 short OpenGameFile(const char* filename);

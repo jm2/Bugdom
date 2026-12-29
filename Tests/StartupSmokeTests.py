@@ -58,6 +58,8 @@ def main() -> int:
     parser.add_argument("--screens", default=",".join(ALL_SCREENS))
     parser.add_argument("--frames", type=int, default=60)
     parser.add_argument("--touch", action="store_true", help="force the touch overlay on")
+    parser.add_argument("--cursor", action="store_true",
+                        help="draw the gamepad menu cursor used on platforms without a system cursor")
     parser.add_argument("--timeout", type=int, default=240)
     args = parser.parse_args()
 
@@ -69,6 +71,8 @@ def main() -> int:
         env = {kind: value, "BUGDOM_SMOKE_FRAMES": str(args.frames)}
         if args.touch:
             env["BUGDOM_SMOKE_TOUCH"] = "1"
+        if args.cursor:
+            env["BUGDOM_SMOKE_CURSOR"] = "1"
         if args.dump_dir:
             name = f"level{value}" if kind == "BUGDOM_SMOKE_LEVEL" else value
             env["BUGDOM_SMOKE_DUMP"] = str((args.dump_dir / f"{name}.ppm").resolve())

@@ -43,6 +43,7 @@ SPRITES = [
     "zoom_in",
     "zoom_out",
     "back",
+    "cursor",
 ]
 
 # Palette (sRGB)
@@ -113,8 +114,9 @@ def ring_mask(size, center, r_outer, r_inner):
 
 def drop_shadow(alpha, offset, blur, strength):
     shadow = alpha.filter(ImageFilter.GaussianBlur(blur))
-    shadow = ImageChops.offset(shadow, int(offset[0]), int(offset[1]))
-    return shadow.point(lambda v: int(v * strength))
+    shifted = Image.new("L", shadow.size, 0)        # shift without wrapping around the edges
+    shifted.paste(shadow, (int(offset[0]), int(offset[1])))
+    return shifted.point(lambda v: int(v * strength))
 
 
 def composite(base, layer):
@@ -308,6 +310,25 @@ def glyph_magnifier(d, plus):
         d.line([P(-0.15, -0.32), P(-0.15, -0.02)], fill=255, width=t)
 
 
+def cursor_arrow(rng):
+    """Menu pointer for gamepads. Its tip sits exactly at the cell center (the hotspot)."""
+    del rng
+
+    def draw(d):
+        pts = [(0.0, 0.0), (0.0, 0.98), (0.25, 0.76), (0.42, 1.12), (0.58, 1.04), (0.42, 0.70), (0.74, 0.70)]
+        # Inset slightly so the outline doesn't spill past the hotspot
+        d.polygon([P(x * 0.84 + 0.04, y * 0.84 + 0.04) for x, y in pts], fill=255)
+
+    layer = glyph_layer(draw, outline=0.05)
+
+    # Leaf-green inner stripe, echoing the buttons
+    accent = Image.new("L", (S, S), 0)
+    ImageDraw.Draw(accent).polygon(
+        [P(x * 0.84 + 0.04, y * 0.84 + 0.04) for x, y in [(0.08, 0.20), (0.08, 0.70), (0.42, 0.62)]], fill=150)
+    accent = accent.filter(ImageFilter.GaussianBlur(R * 0.03))
+    return composite(layer, solid((S, S), LEAF_MID, accent))
+
+
 def glyph_back(d):
     poly(d, [(-0.58, 0.0), (-0.10, -0.46), (-0.10, -0.18), (0.52, -0.18), (0.52, 0.18), (-0.10, 0.18),
              (-0.10, 0.46)])
@@ -395,6 +416,7 @@ def build_atlas():
         "zoom_in": button(rng, lambda d: glyph_magnifier(d, True), darker=True),
         "zoom_out": button(rng, lambda d: glyph_magnifier(d, False), darker=True),
         "back": button(rng, glyph_back),
+        "cursor": cursor_arrow(rng),
     }
 
     atlas = Image.new("RGBA", (CELL * COLUMNS, CELL * ROWS), (0, 0, 0, 0))

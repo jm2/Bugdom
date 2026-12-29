@@ -15,6 +15,7 @@ SmokeTestState gSmoke =
 	.dumpFrame = -1,
 	.dumpPath = "",
 	.forceTouchOverlay = false,
+	.forceSoftwareCursor = false,
 	.width = 960,
 	.height = 540,
 	.frameCounter = 0,
@@ -54,6 +55,7 @@ void Smoke_ReadEnvironment(void)
 	gSmoke.width		= ReadIntEnv("BUGDOM_SMOKE_WIDTH", 960, 64, 8192);
 	gSmoke.height		= ReadIntEnv("BUGDOM_SMOKE_HEIGHT", 540, 64, 8192);
 	gSmoke.forceTouchOverlay = ReadIntEnv("BUGDOM_SMOKE_TOUCH", 0, 0, 1) != 0;
+	gSmoke.forceSoftwareCursor = ReadIntEnv("BUGDOM_SMOKE_CURSOR", 0, 0, 1) != 0;
 
 	const char* dump = SDL_getenv("BUGDOM_SMOKE_DUMP");
 	if (dump && dump[0])

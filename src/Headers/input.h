@@ -102,6 +102,7 @@ void InitAnalogCursor(void);
 void ShutdownAnalogCursor(void);
 bool MoveAnalogCursor(int* outMouseX, int* outMouseY);
 bool IsAnalogCursorClicked(void);
+bool GetSoftwareCursorPosition(float* outX, float* outY);		// pixels; false if the platform cursor is used
 void WarpMouseToCenter(void);
 
 void SetMacLinearMouse(int linear);
