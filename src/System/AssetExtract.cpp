@@ -1,7 +1,9 @@
 // ASSET EXTRACTION (ANDROID)
 // Adapted from Cro-Mag Rally. This file is part of Bugdom. https://github.com/jorio/bugdom
-
-#if defined(__ANDROID__)
+//
+// Only the Android game links this file. It is portable on purpose: desktop unit tests
+// (Tests/AssetExtractionTests.cpp) exercise it against a fixture Data folder, which
+// SDL_LoadFile reads from the working directory instead of the APK.
 
 #include "asset_extract.h"
 
@@ -124,5 +126,3 @@ void ExtractAndroidAssets(const fs::path& destinationRoot)
 		throw;
 	}
 }
-
-#endif // __ANDROID__
