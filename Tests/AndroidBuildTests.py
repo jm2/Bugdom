@@ -33,6 +33,27 @@ def manifest_test(scratch):
     assert (assets / "Data/files.txt").read_text() == "Data/a.bin\nData/z file.bin\n"
     run(command)
     assert marker.read_bytes() == before, "manifest is not deterministic"
+
+    # Names the Android Gradle plugin leaves out of the APK must not be listed, or
+    # extraction would fail at startup looking for them.
+    omitted = (".DS_Store", ".hidden/asset.bin", "_build/stray.bin", "backup.bin~",
+               "Thumbs.db", "NOTES.SCC", "CVS/Entries", "Picasa.ini")
+    for name in omitted:
+        write(assets / "Data" / name, "left out of APKs")
+    run(command)
+    assert (assets / "Data/files.txt").read_text() == "Data/a.bin\nData/z file.bin\n", \
+        "manifest lists files that the APK omits"
+    assert marker.read_bytes() == before, "files that the APK omits changed the content identity"
+    for name in omitted:
+        (assets / "Data" / name).unlink()
+    for folder in (".hidden", "_build", "CVS"):
+        (assets / "Data" / folder).rmdir()
+    write(assets / "Data/_kept.bin", "only directories starting with _ are omitted")
+    run(command)
+    assert "Data/_kept.bin\n" in (assets / "Data/files.txt").read_text(), "a file starting with _ was dropped"
+    (assets / "Data/_kept.bin").unlink()
+    run(command)
+    assert marker.read_bytes() == before
     write(assets / "Data/z file.bin", "after")
     run(command)
     assert marker.read_bytes() != before, "same-version content change did not change identity"

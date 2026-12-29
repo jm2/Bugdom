@@ -34,6 +34,17 @@ foreach(asset IN LISTS asset_files)
     if(asset STREQUAL "Data/files.txt" OR asset STREQUAL "Data/content.sha256")
         continue()
     endif()
+    # The Android Gradle plugin's default ignoreAssetsPattern leaves these out of the APK
+    # (case-insensitively): names starting with ".", directories starting with "_", names
+    # ending in "~" or ".scc", and CVS, Thumbs.db and picasa.ini. Listing one would make
+    # extraction fail at startup, so skip them here too.
+    string(TOLOWER "${asset}" asset_lower)
+    if(asset_lower MATCHES "(^|/)\\.[^/]*(/|$)"
+            OR asset_lower MATCHES "(^|/)_[^/]*/"
+            OR asset_lower MATCHES "(^|/)[^/]*(~|\\.scc)(/|$)"
+            OR asset_lower MATCHES "(^|/)(cvs|thumbs\\.db|picasa\\.ini)(/|$)")
+        continue()
+    endif()
     if(asset MATCHES "[\r\n]")
         message(FATAL_ERROR "Asset paths cannot contain line breaks")
     endif()
