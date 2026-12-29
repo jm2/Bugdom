@@ -750,12 +750,14 @@ if(BUILD_TESTING)
 
 	find_package(Python3 COMPONENTS Interpreter QUIET)
 	if(Python3_FOUND)
-		# Android extraction/manifest/wrapper tooling and version metadata.
+		# Android extraction/manifest/wrapper tooling, version metadata, and the release publisher.
 		add_test(NAME android_assets_and_wrapper
 			COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/Tests/AndroidBuildTests.py ${CMAKE_SOURCE_DIR}
 				$<TARGET_FILE:AssetExtractionTests> ${CMAKE_COMMAND})
 		add_test(NAME version_metadata
 			COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/Tests/VersionMetadataTests.py ${CMAKE_SOURCE_DIR})
+		add_test(NAME release_workflow
+			COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/Tests/ReleaseWorkflowTests.py ${CMAKE_SOURCE_DIR})
 	endif()
 
 	# Headless startup/level/menu smoke runs (needs Python 3 and a software GL driver)

@@ -3,7 +3,7 @@
 This is Pangea Software's **Bugdom** updated to run on modern operating systems.
 This version, at https://github.com/jorio/bugdom, is approved by Pangea Software.
 
-**Download the game for macOS, Windows and Linux here:** https://github.com/jorio/bugdom/releases
+**Download current builds from this fork (macOS, Windows, Linux, Android, iOS and tvOS):** https://github.com/jm2/Bugdom/releases
 
 ![Bugdom Screenshot](docs/screenshot.webp)
 
@@ -21,11 +21,28 @@ The first release of this port used a custom fork of [Quesa](https://github.com/
 
 A port of the sequel is also available: [Bugdom 2](https://github.com/jorio/Bugdom2).
 
+## About this fork
+
+This repository builds on [Iliyas Jorio's port](https://github.com/jorio/bugdom), following the [Cro-Mag Rally fork](https://github.com/jm2/CroMagRally). In addition to the desktop targets, it maintains Android, iOS and tvOS builds:
+
+- **Touch controls** on phones and tablets, and on touchscreen computers: a movement stick and jump, kick, roll and buddy buttons that appear at the first touch and hide again when a keyboard or gamepad is used. Menus respond to taps directly. Their stick placement, opacity and size can be changed, or the controls turned off, under **Settings**.
+- **Game controllers**, including the Siri Remote on Apple TV; in menus, the stick moves an on-screen cursor.
+- A shader-based OpenGL 3.3 / OpenGL ES 3.0 renderer shared by every platform.
+
+Mobile builds are distributed for sideloading through GitHub Releases, not through the App Store or Google Play. The iOS and tvOS downloads are unsigned and must be re-signed (for example with AltStore, Sideloadly or your own Apple ID in Xcode) before they will install.
+
+### System requirements
+
+- **Windows / Linux:** OpenGL 3.3 Core Profile capable GPU and driver
+- **macOS:** OpenGL 4.1 Core Profile (macOS 10.13+)
+- **Android / iOS / tvOS:** OpenGL ES 3.0 (Android 7+, iOS 13+, tvOS 13+)
+
 ## Documentation
 
-- [BUILD.md](BUILD.md) — How to build on macOS, Windows or Linux.
+- [BUILD.md](BUILD.md) — How to build on macOS, Windows, Linux, Android, iOS or tvOS.
 - [CHANGELOG.md](CHANGELOG.md) — Bugdom version history.
 - [LICENSE.md](LICENSE.md) — Licensing information (see also below).
+- [THIRD-PARTY-LICENSES.md](THIRD-PARTY-LICENSES.md) — Notices for bundled libraries and data.
 - [Instructions.pdf](docs/Instructions.pdf) — Original instruction manual. Int'l versions:
     [DE](docs/Instructions-DE.pdf)
     [EN](docs/Instructions-EN.pdf)
