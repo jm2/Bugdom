@@ -706,6 +706,21 @@ void TouchControls_PruneMissingFingers(TouchControllerState* state,
 
 #pragma mark - Evaluation
 
+void TouchControls_SyncContext(TouchControllerState* state, const TouchLayout* layout)
+{
+	if (!state || !layout)
+		return;
+
+	// Switching between menu and gameplay clears held fingers, so a gameplay press
+	// can't confirm something in a freshly opened pause menu (and vice versa).
+	if (state->lastContext != layout->context)
+	{
+		if (state->visible)
+			TouchControls_ClearFingers(state);
+		state->lastContext = layout->context;
+	}
+}
+
 void TouchControls_Evaluate(TouchControllerState* state, const TouchConfig* config, const TouchLayout* layout)
 {
 	if (!state || !layout)
@@ -718,14 +733,9 @@ void TouchControls_Evaluate(TouchControllerState* state, const TouchConfig* conf
 		return;
 	}
 
-	// Switching between menu and gameplay clears held fingers, so a gameplay press
-	// can't confirm something in a freshly opened pause menu (and vice versa).
-	if (state->lastContext != layout->context)
-	{
-		if (state->visible)
-			TouchControls_ClearFingers(state);
-		state->lastContext = layout->context;
-	}
+	// Normally a no-op: TouchInput syncs the context before each frame's events.
+	// This catches a switch that happens mid-frame.
+	TouchControls_SyncContext(state, layout);
 
 	memset(state->controlPressed, 0, sizeof(state->controlPressed));
 	memset(&state->output, 0, sizeof(state->output));

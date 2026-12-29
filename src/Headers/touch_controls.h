@@ -309,6 +309,10 @@ void TouchControls_PruneMissingFingers(TouchControllerState* state,
 									   int maxGhostFrames);
 
 // Evaluate active fingers against the current layout to produce the output state.
+// Clears held fingers when the layout switches between menu and gameplay. Call it with
+// the current layout before handling a frame's events, so that a finger that goes down
+// in the first frame of a new context survives.
+void TouchControls_SyncContext(TouchControllerState* state, const TouchLayout* layout);
 void TouchControls_Evaluate(TouchControllerState* state, const TouchConfig* config, const TouchLayout* layout);
 
 // Consume a pending menu tap. Returns true once per tap.

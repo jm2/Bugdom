@@ -190,6 +190,15 @@ void TouchInput_Reset(void)
 void TouchInput_BeginEventPump(void)
 {
 	gTouchState.pointerTapPending = false;
+
+	// Hit-test this frame's events against the current context (e.g. the pause menu that
+	// opened last frame), and clear fingers held over from the previous one now rather
+	// than in TouchInput_Update, which would also drop a tap made during this frame.
+	if (IsTouchSupportedOnPlatform())
+	{
+		RefreshTouchLayout();
+		TouchControls_SyncContext(&gTouchState, &gTouchLayout);
+	}
 }
 
 void TouchInput_ClearTaps(void)

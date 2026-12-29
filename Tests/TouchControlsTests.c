@@ -471,6 +471,40 @@ static void TestContextSwitchClearsFingers(void)
 	Up(&st, 1);
 }
 
+static void TestTapInFirstMenuFrameSurvives(void)
+{
+	TouchConfig cfg = DefaultConfig();
+	TouchLayout game, menu;
+	TouchControls_ComputeLayout(853, 480, NULL, kTouchContext_Gameplay, &cfg, &game);
+	TouchControls_ComputeLayout(853, 480, NULL, kTouchContext_Menu, &cfg, &menu);
+
+	TouchControllerState st;
+	TouchControls_Reset(&st);
+	const TouchButtonSpec* pause = FindButton(&game, kTouchControl_Pause);
+
+	CHECK(Down(&st, &cfg, &game, 9, 0, 0));		// reveal
+	Up(&st, 9);
+	TouchControls_SyncContext(&st, &game);
+	CHECK(Down(&st, &cfg, &game, 1, pause->cx, pause->cy));
+	TouchControls_Evaluate(&st, &cfg, &game);
+	CHECK(st.output.pause);
+
+	// Next frame, the pause menu is up: the frame starts by syncing to it, which
+	// drops the held Pause finger...
+	TouchControls_SyncContext(&st, &menu);
+	CHECK(!st.output.pause);
+	Up(&st, 1);
+
+	// ...so a tap made during that same frame's events is a menu tap that survives
+	// evaluation, instead of being cleared with the old context's fingers.
+	CHECK(Down(&st, &cfg, &menu, 2, 0, 0));
+	CHECK(st.pointerTapPending);
+	TouchControls_Evaluate(&st, &cfg, &menu);
+	CHECK(st.output.pointerActive);
+	CHECK(TouchControls_ConsumePointerTap(&st, NULL, NULL));
+	Up(&st, 2);
+}
+
 static void TestGhostFingerPruning(void)
 {
 	TouchConfig cfg = DefaultConfig();
@@ -533,6 +567,7 @@ int main(void)
 	TestFloatingStick();
 	TestCameraSwivel();
 	TestContextSwitchClearsFingers();
+	TestTapInFirstMenuFrameSurvives();
 	TestGhostFingerPruning();
 	TestHitboxesMatchVisuals();
 	printf("TouchControlsTests: all passed\n");

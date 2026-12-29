@@ -12,7 +12,8 @@
 // Called once per session before any input is read.
 void TouchInput_Reset(void);
 
-// Start of DoSDLMaintenance: drops menu taps nobody consumed during the last frame.
+// Start of DoSDLMaintenance: drops menu taps nobody consumed during the last frame, and
+// syncs the overlay to the current menu/gameplay context before the frame's events.
 void TouchInput_BeginEventPump(void);
 
 // Feeds one SDL event (finger, mouse, keyboard, gamepad, window) to the touch layer.
