@@ -67,7 +67,10 @@
     <!-- <uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" /> -->
     <!-- <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" /> -->
 
-    <!-- Bugdom is offline-only: no Internet, network or vibrator permissions. -->
+    <!-- Allow access to the vibrator (SDL's controller rumble and haptics call it) -->
+    <uses-permission android:name="android.permission.VIBRATE" />
+
+    <!-- Bugdom is offline-only: no Internet or network permissions. -->
 
     <!-- Create a Java class extending SDLActivity and place it in a
          directory under app/src/main/java matching the package, e.g. app/src/main/java/com/gamemaker/game/MyGame.java
