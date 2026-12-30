@@ -148,7 +148,6 @@ extern	TerrainInfoMatrixType		**gMapInfoMatrix;
 extern	TerrainItemEntryType		**gTerrainItemLookupTableX;
 extern	TerrainItemEntryType 		**gMasterItemList;
 extern	TerrainYCoordType			**gMapYCoords;
-extern	char						gTypedAsciiKey;
 extern	const char					*kLevelNames[NUM_LEVELS];
 extern	const RenderModifiers		kDefaultRenderMods_UI;
 extern	const RenderModifiers		kDefaultRenderMods_DebugUI;

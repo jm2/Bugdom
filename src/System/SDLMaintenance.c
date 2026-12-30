@@ -4,10 +4,8 @@
 
 #include "game.h"
 
-char					gTypedAsciiKey = '\0';
-
-// Printable ASCII typed but not handed out yet. One text event can carry several
-// characters (an on-screen keyboard commit, an IME), and the game takes one per frame.
+// Printable ASCII typed but not read yet (see PopTypedChar). One text event can carry
+// several characters (an on-screen keyboard commit, an IME).
 static char				gTypedTextQueue[64];
 static int				gTypedTextHead = 0;
 static int				gTypedTextCount = 0;
@@ -21,7 +19,17 @@ void FlushTypedText(void)
 {
 	gTypedTextHead = 0;
 	gTypedTextCount = 0;
-	gTypedAsciiKey = '\0';
+}
+
+char PopTypedChar(void)
+{
+	if (gTypedTextCount == 0)
+		return '\0';
+
+	char c = gTypedTextQueue[gTypedTextHead];
+	gTypedTextHead = (gTypedTextHead + 1) % (int) sizeof(gTypedTextQueue);
+	gTypedTextCount--;
+	return c;
 }
 
 static void QueueTypedText(const char* utf8)
@@ -107,8 +115,6 @@ void DoSDLMaintenance(void)
 			break;
 	}
 
-	// Reset these on every new frame
-	gTypedAsciiKey = '\0';
 	TouchInput_BeginEventPump();
 
 	SDL_Event event;
@@ -152,14 +158,6 @@ void DoSDLMaintenance(void)
 				OnJoystickRemoved(event.gdevice.which);
 				break;
 		}
-	}
-
-	// Hand out one typed character per frame
-	if (gTypedTextCount > 0)
-	{
-		gTypedAsciiKey = gTypedTextQueue[gTypedTextHead];
-		gTypedTextHead = (gTypedTextHead + 1) % (int) sizeof(gTypedTextQueue);
-		gTypedTextCount--;
 	}
 
 	// Ensure the clipping pane gets resized properly after switching in or out of fullscreen mode

@@ -409,7 +409,15 @@ short		i;
 		UpdateInput();
 
 		newKey = '\0';
-		bool canRepeat = true;
+
+		// Type all the text that came in first. One text event can hold several characters,
+		// and Backspace, the arrows and Return below must act after every one typed before them.
+		for (char c = PopTypedChar(); c; c = PopTypedChar())
+		{
+			gCursorObj->SpecialF[0] = 0.3f;
+			TypeNewKey(c);
+			UpdateNameAndCursor(true, LEFT_EDGE, 0, 0);
+		}
 
 		TQ3Vector2D thumbstick = GetThumbStickVector(false);
 		thumbstick.x = roundf(thumbstick.x);
@@ -456,11 +464,6 @@ short		i;
 		{
 			newKey = CHAR_RETURN;
 		}
-		else
-		{
-			newKey = gTypedAsciiKey;
-			canRepeat = false;
-		}
 
 		// Tapping the screen brings the on-screen keyboard back if it was dismissed
 		if (FlushMouseButtonPress()
@@ -474,13 +477,11 @@ short		i;
 
 		if (newKey)
 		{
-			// Typed text comes one character per frame (with the OS's own key repeat),
-			// so a typed character must never wait on the timer of the one before it.
-			if (keyRepeatTimer <= 0 || !canRepeat)
+			if (keyRepeatTimer <= 0)
 			{
 				gCursorObj->SpecialF[0] = 0.3f;
 
-				keyRepeatTimer = canRepeat ? 0.15f: 1000;
+				keyRepeatTimer = 0.15f;
 
 				TypeNewKey(newKey);
 				UpdateNameAndCursor(true, LEFT_EDGE, 0, 0);
