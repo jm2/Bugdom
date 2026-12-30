@@ -346,7 +346,8 @@ static void PlayArea(void)
 float killDelay = KILL_DELAY;						// time to wait after I'm dead before fading out
 float fps;
 
-	gIsInGame = true;
+	ConsumePendingBackgroundPause();				// drop a stale flag left over from loading...
+	gIsInGame = true;								// ...before backgrounding can raise a fresh one
 	CaptureMouse(true);
 	
 	UpdateInput();
@@ -360,7 +361,6 @@ float fps;
 	MakeFadeEvent(true);
 
 	ResetInputState();
-	ConsumePendingBackgroundPause();				// drop a stale flag left over from loading
 
 		/******************/
 		/* MAIN GAME LOOP */

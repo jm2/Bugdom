@@ -446,6 +446,63 @@ static void TestCameraSwivel(void)
 	CHECK(st.output.cameraSwipeX == 0.0f);
 }
 
+static void TestCameraSwipeSurvivesRelease(void)
+{
+	TouchConfig cfg = DefaultConfig();
+	TouchLayout layout;
+	TouchControls_ComputeLayout(853, 480, NULL, kTouchContext_Gameplay, &cfg, &layout);
+
+	TouchControllerState st;
+	TouchControls_Reset(&st);
+
+	float x0 = layout.camera.minX + 40;
+	float y0 = layout.safeTop + 120;
+	CHECK(Down(&st, &cfg, &layout, 1, x0, y0));
+	TouchControls_Evaluate(&st, &cfg, &layout);
+
+	// Drag and lift within one event pump: the drag still turns the camera
+	Move(&st, &layout, 1, x0 + 25, y0);
+	Up(&st, 1);
+	TouchControls_Evaluate(&st, &cfg, &layout);
+	CHECK_NEAR(st.output.cameraSwipeX, 25.0f, 1e-2f);
+
+	TouchControls_Evaluate(&st, &cfg, &layout);
+	CHECK_NEAR(st.output.cameraSwipeX, 0.0f, 1e-4f);
+}
+
+static void TestCameraSwipeIgnoresResize(void)
+{
+	TouchConfig cfg = DefaultConfig();
+	TouchLayout layout;
+	TouchControls_ComputeLayout(800, 480, NULL, kTouchContext_Gameplay, &cfg, &layout);
+
+	TouchControllerState st;
+	TouchControls_Reset(&st);
+
+	// Off center (normalized X = 0.75), where old and new logical X differ
+	float x0 = layout.logicalWidth * 0.25f;
+	float y0 = layout.safeTop + 120;
+	CHECK(Down(&st, &cfg, &layout, 1, x0, y0));
+	CHECK(st.fingers[0].active && st.fingers[0].role == kTouchFingerRole_Camera);
+	TouchControls_Evaluate(&st, &cfg, &layout);
+
+	// The window grows under a finger that holds still: no camera motion
+	TouchLayout wider;
+	TouchControls_ComputeLayout(1200, 480, NULL, kTouchContext_Gameplay, &cfg, &wider);
+	CHECK(wider.logicalWidth != layout.logicalWidth);
+	TouchControls_Evaluate(&st, &cfg, &wider);
+	CHECK_NEAR(st.output.cameraSwipeX, 0.0f, 1e-4f);
+
+	// Motion after the resize is measured in the new layout's units
+	float lx = 0.0f;
+	for (int i = 0; i < TOUCH_MAX_FINGERS; i++)
+		if (st.fingers[i].active)
+			lx = (st.fingers[i].normX - 0.5f) * wider.logicalWidth;
+	Move(&st, &wider, 1, lx + 30, y0);
+	TouchControls_Evaluate(&st, &cfg, &wider);
+	CHECK_NEAR(st.output.cameraSwipeX, 30.0f, 1e-2f);
+}
+
 static void TestContextSwitchClearsFingers(void)
 {
 	TouchConfig cfg = DefaultConfig();
@@ -566,6 +623,8 @@ int main(void)
 	TestFixedStick();
 	TestFloatingStick();
 	TestCameraSwivel();
+	TestCameraSwipeSurvivesRelease();
+	TestCameraSwipeIgnoresResize();
 	TestContextSwitchClearsFingers();
 	TestTapInFirstMenuFrameSurvives();
 	TestGhostFingerPruning();

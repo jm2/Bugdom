@@ -188,7 +188,6 @@ typedef struct
 	SDL_FingerID	id;
 	float			normX;
 	float			normY;
-	float			lastCameraX;	// Logical X at the previous evaluation (camera fingers)
 	bool			active;
 	bool			showOnly;		// Revealed a hidden overlay; ignored for button hits until lifted
 	uint8_t			role;			// TouchFingerRole
@@ -228,6 +227,11 @@ typedef struct
 	float				stickY;
 	float				mouseMotionAccum;
 	TouchContext		lastContext;
+
+	// Camera drag since the previous evaluation, in normalized screen units. Kept apart
+	// from the finger slots so a drag survives its finger lifting in the same frame, and
+	// converted with the layout of the evaluation so a resize can't fake any motion.
+	float				pendingCameraNormDX;
 
 	// Menu pointer tap, latched on FINGER_DOWN until consumed
 	bool				pointerTapPending;

@@ -94,6 +94,7 @@ void TouchControls_ClearFingers(TouchControllerState* state)
 	state->stickX = 0.0f;
 	state->stickY = 0.0f;
 	state->pointerTapPending = false;
+	state->pendingCameraNormDX = 0.0f;
 	memset(state->fingers, 0, sizeof(state->fingers));
 	memset(state->controlPressed, 0, sizeof(state->controlPressed));
 	memset(state->latchedControlPressed, 0, sizeof(state->latchedControlPressed));
@@ -581,7 +582,6 @@ bool TouchControls_HandleFingerDown(TouchControllerState* state,
 	if (IsInCameraZone(layout, lx, ly))
 	{
 		f->role = kTouchFingerRole_Camera;
-		f->lastCameraX = lx;
 		return true;
 	}
 
@@ -610,6 +610,9 @@ void TouchControls_HandleFingerMotion(TouchControllerState* state,
 	TouchFingerSlot* f = FindFinger(state, touchID, fingerID);
 	if (!f)
 		return;
+
+	if (f->role == kTouchFingerRole_Camera && !f->showOnly)
+		state->pendingCameraNormDX += normX - f->normX;
 
 	f->normX = normX;
 	f->normY = normY;
@@ -745,6 +748,7 @@ void TouchControls_Evaluate(TouchControllerState* state, const TouchConfig* conf
 		memset(state->latchedControlPressed, 0, sizeof(state->latchedControlPressed));
 		state->stickX = 0.0f;
 		state->stickY = 0.0f;
+		state->pendingCameraNormDX = 0.0f;
 		return;
 	}
 
@@ -768,6 +772,10 @@ void TouchControls_Evaluate(TouchControllerState* state, const TouchConfig* conf
 			state->stickFingerId = 0;
 		}
 	}
+
+	// Camera drag (normalized -> logical, same scale as NormToLogical)
+	state->output.cameraSwipeX = state->pendingCameraNormDX * layout->logicalWidth;
+	state->pendingCameraNormDX = 0.0f;
 
 	float rawStickX = 0.0f;
 	float rawStickY = 0.0f;
@@ -806,9 +814,7 @@ void TouchControls_Evaluate(TouchControllerState* state, const TouchConfig* conf
 		switch (f->role)
 		{
 			case kTouchFingerRole_Camera:
-				state->output.cameraSwipeX += lx - f->lastCameraX;
-				f->lastCameraX = lx;
-				break;
+				break;			// already counted from pendingCameraNormDX, above
 
 			case kTouchFingerRole_Pointer:
 				state->output.pointerActive = true;

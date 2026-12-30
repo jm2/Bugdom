@@ -6,10 +6,38 @@
 
 char					gTypedAsciiKey = '\0';
 
+// Printable ASCII typed but not handed out yet. One text event can carry several
+// characters (an on-screen keyboard commit, an IME), and the game takes one per frame.
+static char				gTypedTextQueue[64];
+static int				gTypedTextHead = 0;
+static int				gTypedTextCount = 0;
+
 static const uint32_t	kDebugTextUpdateInterval = 0;//50;
 static uint32_t			gDebugTextFrameAccumulator = 0;
 static uint32_t			gDebugTextLastUpdatedAt = 0;
 static char				gDebugTextBuffer[1024];
+
+void FlushTypedText(void)
+{
+	gTypedTextHead = 0;
+	gTypedTextCount = 0;
+	gTypedAsciiKey = '\0';
+}
+
+static void QueueTypedText(const char* utf8)
+{
+	// Keep each printable ASCII byte, in order. UTF-8 continuation and lead bytes are
+	// all >= 0x80, so this skips non-ASCII characters without losing the ones after them.
+	for (const char* c = utf8; *c; c++)
+	{
+		if (*c < ' ' || *c > '~')
+			continue;
+		if (gTypedTextCount == (int) sizeof(gTypedTextQueue))
+			break;
+		gTypedTextQueue[(gTypedTextHead + gTypedTextCount) % sizeof(gTypedTextQueue)] = *c;
+		gTypedTextCount++;
+	}
+}
 
 static void UpdateDebugStats(void)
 {
@@ -107,9 +135,8 @@ void DoSDLMaintenance(void)
 				break;
 
 			case SDL_EVENT_TEXT_INPUT:
-				// The text event gives us UTF-8. Use the key only if it's a printable ASCII character.
-				if (event.text.text[0] >= ' ' && event.text.text[0] <= '~')
-					gTypedAsciiKey = event.text.text[0];
+				// The text event gives us UTF-8. Keep only printable ASCII characters.
+				QueueTypedText(event.text.text);
 				break;
 
 			case SDL_EVENT_MOUSE_MOTION:
@@ -125,6 +152,14 @@ void DoSDLMaintenance(void)
 				OnJoystickRemoved(event.gdevice.which);
 				break;
 		}
+	}
+
+	// Hand out one typed character per frame
+	if (gTypedTextCount > 0)
+	{
+		gTypedAsciiKey = gTypedTextQueue[gTypedTextHead];
+		gTypedTextHead = (gTypedTextHead + 1) % (int) sizeof(gTypedTextQueue);
+		gTypedTextCount--;
 	}
 
 	// Ensure the clipping pane gets resized properly after switching in or out of fullscreen mode

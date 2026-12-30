@@ -393,6 +393,7 @@ short		i;
 
 	// Receive typed characters (SDL3 delivers SDL_EVENT_TEXT_INPUT only while text input
 	// is active); on phones and tablets this also brings up the on-screen keyboard.
+	FlushTypedText();
 	SDL_StartTextInput(gSDLWindow);
 
 	float keyRepeatTimer = 0;
@@ -473,7 +474,9 @@ short		i;
 
 		if (newKey)
 		{
-			if (keyRepeatTimer <= 0)
+			// Typed text comes one character per frame (with the OS's own key repeat),
+			// so a typed character must never wait on the timer of the one before it.
+			if (keyRepeatTimer <= 0 || !canRepeat)
 			{
 				gCursorObj->SpecialF[0] = 0.3f;
 

@@ -16,6 +16,7 @@ extern	void GameScreenToBlack(void);
 void QD3D_OnWindowResized(int windowWidth, int windowHeight);
 
 void DoSDLMaintenance(void);
+void FlushTypedText(void);			// drop text typed but not yet handed out in gTypedAsciiKey
 
 int GetNumDisplays(void);
 void GetDefaultWindowSize(SDL_DisplayID display, int* w, int* h);
