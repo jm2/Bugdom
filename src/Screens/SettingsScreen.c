@@ -8,6 +8,7 @@
 /****************************/
 
 #include "game.h"
+#include "touch_controls.h"
 
 
 /****************************/
@@ -17,6 +18,7 @@
 static const char* GenerateKiddieModeSubtitle(void);
 static const char* GenerateDetailSubtitle(void);
 static const char* GenerateMSAASubtitle(void);
+static const char* GenerateTouchOverlaySubtitle(void);
 
 static void OnChangeFullscreenMode(void)
 {
@@ -122,6 +124,60 @@ static const SettingEntry gSettingsMenu[] =
 		.id = 'vide',
 	},
 
+#if !defined(SDL_PLATFORM_TVOS)
+	{
+		.kind = kButton,
+		.ptr = NULL,
+		.label = "Touch controls",
+		.id = 'tuch',
+	},
+#endif
+
+	// End sentinel
+	{
+		.kind = kEND_SENTINEL,
+		.ptr = NULL,
+		.label = NULL,
+		.callback = NULL,
+		.nChoices = 0,
+	}
+};
+
+static const SettingEntry gTouchMenu[] =
+{
+	{
+		.kind = kCycler,
+		.ptr = &gGamePrefs.touchOverlayMode,
+		.label = "On-screen controls",
+		.subtitle = GenerateTouchOverlaySubtitle,
+		.nChoices = NUM_TOUCH_OVERLAY_MODES,
+		.choices = {"Show on touch", "Off"},
+	},
+
+	{
+		.kind = kCycler,
+		.ptr = &gGamePrefs.touchStickLayout,
+		.label = "Movement stick",
+		.nChoices = NUM_TOUCH_STICK_LAYOUTS,
+		.choices = {"Fixed", "Under thumb"},
+	},
+
+	{
+		.kind = kCycler,
+		.ptr = &gGamePrefs.touchOpacity,
+		.label = "Opacity",
+		.nChoices = NUM_TOUCH_OPACITY_LEVELS,
+		.choices = {"Low", "Medium", "High"},
+	},
+
+	{
+		.kind = kCycler,
+		.ptr = &gGamePrefs.touchScale,
+		.label = "Button size",
+		.nChoices = NUM_TOUCH_SCALE_LEVELS,
+		.choices = {"Small", "Medium", "Large"},
+	},
+
 	// End sentinel
 	{
 		.kind = kEND_SENTINEL,
@@ -134,6 +190,7 @@ static const SettingEntry gSettingsMenu[] =
 
 static SettingEntry gVideoMenu[] =
 {
+#if !(BUGDOM_MOBILE)
 	{
 		.kind = kCycler,
 		.ptr = &gGamePrefs.fullscreen,
@@ -142,6 +199,7 @@ static SettingEntry gVideoMenu[] =
 		.nChoices = 2,
 		.choices = {"No", "Yes"},
 	},
+#endif
 
 	{
 		.kind = kCycler,
@@ -169,6 +227,7 @@ static SettingEntry gVideoMenu[] =
 		.subtitle = GenerateMSAASubtitle,
 	},
 
+#if !(BUGDOM_MOBILE)
 	{
 		.kind = kCycler,
 		.ptr = &gGamePrefs.displayNumMinus1,
@@ -187,6 +246,7 @@ static SettingEntry gVideoMenu[] =
 			"Display 8",
 		},
 	},
+#endif
 
 	// End sentinel
 	{
@@ -221,6 +281,13 @@ static const char* GenerateKiddieModeSubtitle(void)
 static const char* GenerateDetailSubtitle(void)
 {
 	return gGamePrefs.lowDetail ? "The \223ATI Rage II\224 look" : NULL;
+}
+
+static const char* GenerateTouchOverlaySubtitle(void)
+{
+	return gGamePrefs.touchOverlayMode == kTouchOverlayMode_Off
+		? "Menus still respond to taps"
+		: "Appears when you touch the screen";
 }
 
 static const char* GenerateMSAASubtitle(void)
@@ -474,6 +541,12 @@ void DoSettingsScreen(void)
 					CleanupUIStuff();
 					SetupSettingsScreen("Video settings", gVideoMenu);
 					MakeMSAAWarning();
+					break;
+
+				case 'tuch':
+					CleanupUIStuff();
+					SetupSettingsScreen("Touch controls", gTouchMenu);
+					break;
 				}
 			}
 			else if (pickID == PICKID_SPIDER)

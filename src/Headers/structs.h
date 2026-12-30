@@ -332,4 +332,8 @@ typedef struct
 	Byte	vsync;
 	Byte	antialiasingLevel;
 	Byte	displayNumMinus1;
+	Byte	touchOverlayMode;		// TouchOverlayMode
+	Byte	touchStickLayout;		// TouchStickLayout
+	Byte	touchOpacity;			// TouchOpacityLevel
+	Byte	touchScale;				// TouchScaleLevel
 }PrefsType;

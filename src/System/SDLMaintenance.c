@@ -4,8 +4,6 @@
 
 #include "game.h"
 
-char					gTypedAsciiKey = '\0';
-
 static const uint32_t	kDebugTextUpdateInterval = 0;//50;
 static uint32_t			gDebugTextFrameAccumulator = 0;
 static uint32_t			gDebugTextLastUpdatedAt = 0;
@@ -79,12 +77,13 @@ void DoSDLMaintenance(void)
 			break;
 	}
 
-	// Reset these on every new frame
-	gTypedAsciiKey = '\0';
+	TouchInput_BeginEventPump();
 
 	SDL_Event event;
 	while (SDL_PollEvent(&event))
 	{
+		TouchInput_HandleEvent(&event);
+
 		switch (event.type)
 		{
 			case SDL_EVENT_QUIT:
@@ -104,9 +103,13 @@ void DoSDLMaintenance(void)
 				break;
 
 			case SDL_EVENT_TEXT_INPUT:
-				// The text event gives us UTF-8. Use the key only if it's a printable ASCII character.
-				if (event.text.text[0] >= ' ' && event.text.text[0] <= '~')
-					gTypedAsciiKey = event.text.text[0];
+				// The text event gives us UTF-8. Keep only printable ASCII characters.
+				TypedInput_QueueText(event.text.text);
+				break;
+
+			case SDL_EVENT_KEY_DOWN:
+				// Name entry's editing keys join the text in one queue, so they apply in typed order
+				TypedInput_QueueKey(event.key.scancode, event.key.mod);
 				break;
 
 			case SDL_EVENT_MOUSE_MOTION:
@@ -136,6 +139,6 @@ void DoSDLMaintenance(void)
 		gDebugTextLastUpdatedAt = 0;
 		QD3D_UpdateDebugTextMesh(NULL);
 
-		glPolygonMode(GL_FRONT_AND_BACK, gDebugMode == DEBUG_MODE_WIREFRAME? GL_LINE: GL_FILL);
+		Render_SetWireframe(gDebugMode == DEBUG_MODE_WIREFRAME);
 	}
 }

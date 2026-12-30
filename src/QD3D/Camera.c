@@ -351,8 +351,6 @@ void CalcCameraMatrixInfo(QD3DSetupOutputType *setupInfo)
 {
 			/* INIT PROJECTION MATRIX */
 
-	glMatrixMode(GL_PROJECTION);
-
 	FillProjectionMatrix(
 			&gCameraViewToFrustumMatrix,
 			setupInfo->fov,
@@ -360,11 +358,9 @@ void CalcCameraMatrixInfo(QD3DSetupOutputType *setupInfo)
 			setupInfo->hither,
 			setupInfo->yon);
 
-	glLoadMatrixf((const GLfloat*) &gCameraViewToFrustumMatrix.value[0][0]);
+	Render_SetProjectionMatrix(&gCameraViewToFrustumMatrix);
 
 			/* INIT MODELVIEW MATRIX */
-
-	glMatrixMode(GL_MODELVIEW);
 
 	FillLookAtMatrix(
 			&gCameraWorldToViewMatrix,
@@ -372,19 +368,14 @@ void CalcCameraMatrixInfo(QD3DSetupOutputType *setupInfo)
 			&setupInfo->currentCameraLookAt,
 			&setupInfo->currentCameraUpVector);
 
-	glLoadMatrixf((const GLfloat*) &gCameraWorldToViewMatrix.value[0][0]);
+	Render_SetViewMatrix(&gCameraWorldToViewMatrix);
 
 			/* UPDATE LIGHT POSITIONS */
 
 	for (int i = 0; i < setupInfo->lightList.numFillLights; i++)
 	{
-		GLfloat lightVec[4];
-
-		lightVec[0] = -setupInfo->lightList.fillDirection[i].x;			// negate vector because OGL is stupid
-		lightVec[1] = -setupInfo->lightList.fillDirection[i].y;
-		lightVec[2] = -setupInfo->lightList.fillDirection[i].z;
-		lightVec[3] = 0;									// when w==0, this is a directional light, if 1 then point light
-		glLightfv(GL_LIGHT0+i, GL_POSITION, lightVec);
+		// Directional lights are re-specified in eye space every frame (like glLightfv(GL_POSITION))
+		Render_SetFillLightDirection(i, &setupInfo->lightList.fillDirection[i]);
 	}
 
 

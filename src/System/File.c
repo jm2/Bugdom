@@ -12,6 +12,10 @@
 
 #include "game.h"
 
+#if defined(SDL_PLATFORM_TVOS)
+#include "tvos_storage.h"
+#endif
+
 
 /****************************/
 /*    PROTOTYPES            */
@@ -34,12 +38,11 @@ static void ReadDataFromPlayfieldFile(void);
 #define	SAVE_GAME_VERSION	0x00000120			// Bugdom v1.2
 
 #define PREFS_HEADER_LENGTH 16
-#define PREFS_FOLDER_NAME "Bugdom"
 #define PREFS_FILE_NAME "Prefs"
 
 // Bump this every time prefs struct changes
 // Note: this will reset user prefs!
-const char PREFS_HEADER_STRING[PREFS_HEADER_LENGTH+1] = "NewBugdomPrefs06";
+const char PREFS_HEADER_STRING[PREFS_HEADER_LENGTH+1] = "NewBugdomPrefs07";
 
 
 		/* PLAYFIELD HEADER */
@@ -429,6 +432,34 @@ short		refNum;
 
 /******************** INIT PREFS FOLDER **********************/
 
+static bool gPrefsFolderOverridden = false;
+#if defined(SDL_PLATFORM_TVOS)
+static char gUserFilesHostPath[1024];
+#endif
+
+void SetPrefsFolderLocation(short vRefNum, long dirID, const char* userFilesHostPath)
+{
+	gPrefsFolderVRefNum = vRefNum;
+	gPrefsFolderDirID = dirID;
+	gPrefsFolderOverridden = true;
+#if defined(SDL_PLATFORM_TVOS)
+	SDL_strlcpy(gUserFilesHostPath, userFilesHostPath ? userFilesHostPath : "", sizeof(gUserFilesHostPath));
+#else
+	(void) userFilesHostPath;
+#endif
+}
+
+void NoteUserFileChanged(const char* filename)
+{
+#if defined(SDL_PLATFORM_TVOS)
+	// tvOS may purge the Caches folder these files live in: keep a copy in NSUserDefaults
+	if (gUserFilesHostPath[0])
+		TVOSStorage_BackupFile(gUserFilesHostPath, filename);
+#else
+	(void) filename;
+#endif
+}
+
 void InitPrefsFolder(bool createIt)
 {
 	OSErr iErr;
@@ -436,10 +467,13 @@ void InitPrefsFolder(bool createIt)
 
 			/* CHECK PREFERENCES FOLDER */
 
-	iErr = FindFolder(kOnSystemDisk, kPreferencesFolderType, kDontCreateFolder,		// locate the folder
-		&gPrefsFolderVRefNum, &gPrefsFolderDirID);
-	if (iErr != noErr)
-		DoAlert("Warning: Cannot locate the Preferences folder.");
+	if (!gPrefsFolderOverridden)
+	{
+		iErr = FindFolder(kOnSystemDisk, kPreferencesFolderType, kDontCreateFolder,		// locate the folder
+			&gPrefsFolderVRefNum, &gPrefsFolderDirID);
+		if (iErr != noErr)
+			DoAlert("Warning: Cannot locate the Preferences folder.");
+	}
 
 	if (createIt)
 	{
@@ -574,6 +608,8 @@ long				count;
 	GAME_ASSERT(count == sizeof(PrefsType));
 
 	FSClose(refNum);
+
+	NoteUserFileChanged(PREFS_FILE_NAME);
 }
 
 #pragma mark -
@@ -589,7 +625,7 @@ static FSSpec MakeSaveGameFSSpec(int slot)
 	GAME_ASSERT(slot < NUM_SAVE_FILES);
 
 	SDL_snprintf(path, sizeof(path), "Save%c", slot + 'A');
-	MakePrefsFSSpec(path, true, &spec);
+	MakePrefsFSSpec(path, true, &spec);		// keep names in sync with NoteUserFileChanged calls
 
 	return spec;
 }
@@ -657,6 +693,10 @@ SDL_Time		timestampNanoseconds = 0;
 		DoAlert("Error writing save file");
 		return;
 	}
+
+	char filename[16];
+	SDL_snprintf(filename, sizeof(filename), "Save%c", slot + 'A');
+	NoteUserFileChanged(filename);
 }
 
 
@@ -734,7 +774,13 @@ OSErr DeleteSavedGame(int slot)
 {
 
 	FSSpec spec = MakeSaveGameFSSpec(slot);
-	return FSpDelete(&spec);
+	OSErr err = FSpDelete(&spec);
+
+	char filename[16];
+	SDL_snprintf(filename, sizeof(filename), "Save%c", slot + 'A');
+	NoteUserFileChanged(filename);
+
+	return err;
 }
 
 

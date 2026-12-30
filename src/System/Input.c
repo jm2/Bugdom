@@ -35,6 +35,8 @@ typedef struct KeyBinding
 static struct
 {
 	TQ3Point2D pos;
+	TQ3Point2D lastMouse;		// mouse (or touch pointer) position seen on the previous frame
+	bool active;				// a pointer-driven screen is up (between Init/ShutdownAnalogCursor)
 	bool didMove;
 	bool steeredByThumbstick;
 } gAnalogCursor;
@@ -106,7 +108,7 @@ SDL_Gamepad			*gSDLGamepad = NULL;
 
 KeyBinding gKeyBindings[kKey_MAX] =
 {
-[kKey_Pause				] = { "Pause",				SDL_SCANCODE_ESCAPE,	0,						0,					SDL_GAMEPAD_BUTTON_START, },
+[kKey_Pause				] = { "Pause",				SDL_SCANCODE_ESCAPE,	SDL_SCANCODE_AC_BACK,	0,					SDL_GAMEPAD_BUTTON_START, },
 [kKey_ToggleMusic		] = { "Toggle Music",		SDL_SCANCODE_M,			0,						0,					SDL_GAMEPAD_BUTTON_INVALID, },
 [kKey_SwivelCameraLeft	] = { "Swivel Camera Left",	SDL_SCANCODE_COMMA,		0,						0,					SDL_GAMEPAD_BUTTON_INVALID, },
 [kKey_SwivelCameraRight	] = { "Swivel Camera Right",SDL_SCANCODE_PERIOD,	0,						0,					SDL_GAMEPAD_BUTTON_INVALID, },
@@ -122,7 +124,7 @@ KeyBinding gKeyBindings[kKey_MAX] =
 [kKey_Left				] = { "Left",				SDL_SCANCODE_LEFT,		SDL_SCANCODE_A,			0,					SDL_GAMEPAD_BUTTON_DPAD_LEFT, },
 [kKey_Right				] = { "Right",				SDL_SCANCODE_RIGHT,		SDL_SCANCODE_D,			0,					SDL_GAMEPAD_BUTTON_DPAD_RIGHT, },
 [kKey_UI_Confirm		] = { "DO_NOT_REBIND",		SDL_SCANCODE_RETURN,	SDL_SCANCODE_KP_ENTER,	0,					SDL_GAMEPAD_BUTTON_INVALID, },
-[kKey_UI_Cancel			] = { "DO_NOT_REBIND",		SDL_SCANCODE_ESCAPE,	0,						0,					SDL_GAMEPAD_BUTTON_INVALID, },
+[kKey_UI_Cancel			] = { "DO_NOT_REBIND",		SDL_SCANCODE_ESCAPE,	SDL_SCANCODE_AC_BACK,	0,					SDL_GAMEPAD_BUTTON_INVALID, },
 [kKey_UI_Skip			] = { "DO_NOT_REBIND",		SDL_SCANCODE_SPACE,		0,						0,					SDL_GAMEPAD_BUTTON_INVALID, },
 [kKey_UI_PadConfirm		] = { "DO_NOT_REBIND",		0,						0,						0,					SDL_GAMEPAD_BUTTON_SOUTH, },
 [kKey_UI_PadCancel		] = { "DO_NOT_REBIND",		0,						0,						0,					SDL_GAMEPAD_BUTTON_EAST, },
@@ -220,6 +222,10 @@ void UpdateInput(void)
 {
 	SDL_PumpEvents();
 
+		/* EVALUATE TOUCH CONTROLS FOR THIS FRAME */
+
+	TouchInput_Update();
+
 		/* CHECK FOR NEW MOUSE BUTTONS */
 
 	if (gEatMouse)
@@ -273,6 +279,67 @@ void UpdateInput(void)
 
 	if (GetKeyState(kKey_SwivelCameraRight))
 		gCameraControlDelta.x += 2.0f;
+
+	gCameraControlDelta.x += TouchInput_GetCameraSwivel();
+}
+
+
+/**************** APP LIFECYCLE (MOBILE) *************/
+
+static SDL_AtomicInt gBackgroundPausePending;
+
+Boolean ConsumePendingBackgroundPause(void)
+{
+	return 0 != SDL_SetAtomicInt(&gBackgroundPausePending, 0);
+}
+
+static bool SDLCALL HandleAppLifecycleEvent(void* userdata, SDL_Event* event)
+{
+	(void) userdata;
+
+	switch (event->type)
+	{
+		case SDL_EVENT_TERMINATING:
+			// Fallback only: mobile OSes may kill a backgrounded app without another callback.
+			SavePrefs(&gGamePrefs);
+			break;
+
+		case SDL_EVENT_WILL_ENTER_BACKGROUND:
+			Render_WillEnterBackground();
+			SavePrefs(&gGamePrefs);
+			TouchInput_ClearFingers();
+			// Auto-pause so the player doesn't come back mid-fall, and so touch-only devices
+			// with the overlay turned off can still reach the pause menu.
+			if (gIsInGame && !gIsGamePaused)
+				SDL_SetAtomicInt(&gBackgroundPausePending, 1);
+			break;
+
+		case SDL_EVENT_DID_ENTER_BACKGROUND:
+			Render_WillEnterBackground();
+			TouchInput_ClearFingers();
+			break;
+
+		case SDL_EVENT_DID_ENTER_FOREGROUND:
+			Render_DidEnterForeground();
+			break;
+
+		default:
+			break;
+	}
+
+	return true;
+}
+
+void InstallInputEventWatch(void)
+{
+	// Remove-then-add is idempotent and survives an SDL_Quit()/SDL_Init() cycle
+	// (on Android the process can be reused and main() re-runs).
+	SDL_RemoveEventWatch(HandleAppLifecycleEvent, NULL);
+	if (!SDL_AddEventWatch(HandleAppLifecycleEvent, NULL))
+		SDL_Log("Could not install application lifecycle event watch: %s", SDL_GetError());
+
+	SDL_SetAtomicInt(&gBackgroundPausePending, 0);
+	TouchInput_Reset();
 }
 
 
@@ -280,6 +347,7 @@ void UpdateInput(void)
 
 static void ClearMouseState(void)
 {
+	TouchInput_ClearTaps();
 	MouseSmoothing_ResetState();
 	SDL_memset(gMouseButtonState, KEYSTATE_IGNOREHELD, sizeof(gMouseButtonState));
 }
@@ -341,6 +409,8 @@ void UpdateKeyMap(void)
 		if (gSDLGamepad && kb->gamepadButton != SDL_GAMEPAD_BUTTON_INVALID)
 			downNow |= 0 != SDL_GetGamepadButton(gSDLGamepad, kb->gamepadButton);
 
+		downNow |= TouchInput_IsKeyDown(i);
+
 		UpdateKeyState(&gKeyStates[i], downNow);
 	}
 
@@ -380,12 +450,30 @@ Boolean GetKeyState_SDL(unsigned short key)
 }
 
 
+Boolean IsKeyHeldOnKeyboard(unsigned short key)
+{
+	GAME_ASSERT(key < kKey_MAX);
+	const KeyBinding* kb = &gKeyBindings[key];
+	return (kb->key1 && GetKeyState_SDL(kb->key1))
+		|| (kb->key2 && GetKeyState_SDL(kb->key2));
+}
+
+
 /****************** GET NEW KEY STATE ***********/
 
-Boolean GetNewKeyState(unsigned short key)
+static inline Boolean PeekNewKeyState(unsigned short key)
 {
 	GAME_ASSERT(key < kKey_MAX);
 	return gKeyStates[key] == KEYSTATE_PRESSED;
+}
+
+Boolean GetNewKeyState(unsigned short key)
+{
+	// A screen that listens for "cancel" gets a Back button in the touch overlay
+	if (key == kKey_UI_Cancel || key == kKey_UI_PadBack || key == kKey_UI_PadCancel || key == kKey_Pause)
+		TouchInput_NoteCancelPolled();
+
+	return PeekNewKeyState(key);
 }
 
 Boolean GetNewKeyState_SDL(unsigned short key)
@@ -399,12 +487,13 @@ Boolean GetNewKeyState_SDL(unsigned short key)
 
 Boolean GetSkipScreenInput(void)
 {
-	return GetNewKeyState(kKey_UI_Confirm)
-		|| GetNewKeyState(kKey_UI_Cancel)
-		|| GetNewKeyState(kKey_UI_Skip)
-		|| GetNewKeyState(kKey_UI_PadConfirm)
-//		|| GetNewKeyState(kKey_UI_PadBack)
-		|| GetNewKeyState(kKey_UI_PadCancel)
+	// Any tap skips, so these screens don't need a touch Back button: peek without noting the poll.
+	return PeekNewKeyState(kKey_UI_Confirm)
+		|| PeekNewKeyState(kKey_UI_Cancel)
+		|| PeekNewKeyState(kKey_UI_Skip)
+		|| PeekNewKeyState(kKey_UI_PadConfirm)
+//		|| PeekNewKeyState(kKey_UI_PadBack)
+		|| PeekNewKeyState(kKey_UI_PadCancel)
 		|| FlushMouseButtonPress();
 }
 
@@ -425,6 +514,10 @@ Boolean IsCmdQPressed(void)
 
 Boolean FlushMouseButtonPress()
 {
+	// A tap on a touchscreen menu acts as a left click at the finger's position
+	if (TouchInput_ConsumeTap())
+		return true;
+
 	Boolean gotPress = KEYSTATE_PRESSED == gMouseButtonState[SDL_BUTTON_LEFT];
 	if (gotPress)
 		gMouseButtonState[SDL_BUTTON_LEFT] = KEYSTATE_HELD;
@@ -477,6 +570,18 @@ void GetMouseDelta(float *dx, float *dy)
 			*dy = 0;
 	
 		return;
+	}
+
+		/* SEE IF OVERRIDE MOUSE WITH TOUCH STICK MOVEMENT */
+
+	{
+		float tx, ty;
+		if (TouchInput_GetMoveVector(&tx, &ty))
+		{
+			*dx = gFramesPerSecondFrac * 1600.0f * tx;
+			*dy = gFramesPerSecondFrac * 1600.0f * ty;
+			return;
+		}
 	}
 
 		/* SEE IF OVERRIDE MOUSE WITH JOYSTICK MOVEMENT */
@@ -636,6 +741,13 @@ void OnJoystickRemoved(SDL_JoystickID which)
 
 TQ3Point2D GetMousePosition(void)
 {
+	// Touchscreen menus: the "cursor" is wherever the finger last touched
+	{
+		float tx, ty;
+		if (TouchInput_GetPointerPosition(&tx, &ty))
+			return (TQ3Point2D) { tx, ty };
+	}
+
 	float windowX = 0;
 	float windowY = 0;
 	SDL_GetMouseState(&windowX, &windowY);
@@ -655,23 +767,83 @@ void InitAnalogCursor(void)
 	SDL_memset(&gAnalogCursor, 0, sizeof(gAnalogCursor));
 
 	gAnalogCursor.pos = GetMousePosition();
+	gAnalogCursor.lastMouse = gAnalogCursor.pos;
+	gAnalogCursor.active = true;
+
+#if BUGDOM_MOBILE
+	// No mouse here: start a gamepad-steered cursor mid-screen rather than in a corner
+	float touchX, touchY;
+	if (!TouchInput_GetPointerPosition(&touchX, &touchY))
+	{
+		gAnalogCursor.pos = (TQ3Point2D) { gWindowWidth * 0.5f, gWindowHeight * 0.5f };
+	}
+#endif
 }
 
 void ShutdownAnalogCursor(void)
 {
+	gAnalogCursor.active = false;
 	SDL_HideCursor();
+}
+
+bool GetSoftwareCursorPosition(float* outX, float* outY)
+{
+	if (gSmoke.active && gSmoke.forceSoftwareCursor && gAnalogCursor.active)
+	{
+		if (outX) *outX = gAnalogCursor.pos.x;
+		if (outY) *outY = gAnalogCursor.pos.y;
+		return true;
+	}
+
+#if BUGDOM_MOBILE
+	// Phones, tablets and Apple TV have no system cursor: the touch overlay draws one
+	// while a gamepad (or the Siri Remote) steers the analog cursor.
+	if (!gAnalogCursor.active || TouchInput_IsPointerActive())
+		return false;
+
+	#if !defined(SDL_PLATFORM_TVOS)
+	if (!gAnalogCursor.steeredByThumbstick)		// touch players tap directly; no cursor needed
+		return false;
+	#endif
+
+	if (outX) *outX = gAnalogCursor.pos.x;
+	if (outY) *outY = gAnalogCursor.pos.y;
+	return true;
+#else
+	(void) outX;
+	(void) outY;
+	return false;
+#endif
 }
 
 bool MoveAnalogCursor(int* outMouseX, int* outMouseY)
 {
-	SDL_ShowCursor();
+	// No floating arrow cursor while the player is tapping a touchscreen
+	if (TouchInput_IsPointerActive())
+		SDL_HideCursor();
+	else
+		SDL_ShowCursor();
 
 	gAnalogCursor.didMove = false;
 
 	TQ3Vector2D thumbstick = GetThumbStickVector(false);
 
+	// The d-pad steers the cursor too (Apple TV gamepads, controllers without a good stick)
+	if (gSDLGamepad && thumbstick.x == 0 && thumbstick.y == 0)
+	{
+		thumbstick.x = (float) SDL_GetGamepadButton(gSDLGamepad, SDL_GAMEPAD_BUTTON_DPAD_RIGHT)
+					 - (float) SDL_GetGamepadButton(gSDLGamepad, SDL_GAMEPAD_BUTTON_DPAD_LEFT);
+		thumbstick.y = (float) SDL_GetGamepadButton(gSDLGamepad, SDL_GAMEPAD_BUTTON_DPAD_DOWN)
+					 - (float) SDL_GetGamepadButton(gSDLGamepad, SDL_GAMEPAD_BUTTON_DPAD_UP);
+		thumbstick.x *= 0.75f;
+		thumbstick.y *= 0.75f;
+	}
+
+	// Compare against the mouse position seen last frame, not the cursor: where the mouse
+	// can't be warped (Apple TV, phones), the cursor would otherwise snap back every frame.
 	TQ3Point2D newMouse = GetMousePosition();
-	bool mouseMoved = gAnalogCursor.pos.x != newMouse.x || gAnalogCursor.pos.y != newMouse.y;
+	bool mouseMoved = gAnalogCursor.lastMouse.x != newMouse.x || gAnalogCursor.lastMouse.y != newMouse.y;
+	gAnalogCursor.lastMouse = newMouse;
 
 	float speed = 300;
 	if (gWindowWidth > gWindowHeight)
@@ -685,7 +857,7 @@ bool MoveAnalogCursor(int* outMouseX, int* outMouseY)
 		gAnalogCursor.didMove = true;
 		gAnalogCursor.pos = newMouse;
 	}
-	else if (thumbstick.x != 0 && thumbstick.y != 0)
+	else if (thumbstick.x != 0 || thumbstick.y != 0)
 	{
 		gAnalogCursor.steeredByThumbstick = true;
 		gAnalogCursor.didMove = true;
@@ -699,7 +871,14 @@ bool MoveAnalogCursor(int* outMouseX, int* outMouseY)
 		if (gAnalogCursor.pos.x > gWindowWidth-1) gAnalogCursor.pos.x = gWindowWidth-1;
 		if (gAnalogCursor.pos.y > gWindowHeight-1) gAnalogCursor.pos.y = gWindowHeight-1;
 
-		SDL_WarpMouseInWindow(gSDLWindow, (int) gAnalogCursor.pos.x, (int) gAnalogCursor.pos.y);
+		// pos is in pixels; the warp wants window coordinates (points on Retina screens)
+		int windowW = 1;
+		int windowH = 1;
+		SDL_GetWindowSize(gSDLWindow, &windowW, &windowH);
+		SDL_WarpMouseInWindow(gSDLWindow,
+			gAnalogCursor.pos.x * windowW / SDL_max(1, gWindowWidth),
+			gAnalogCursor.pos.y * windowH / SDL_max(1, gWindowHeight));
+		gAnalogCursor.lastMouse = GetMousePosition();		// don't mistake our own warp for mouse movement
 	}
 
 	if (outMouseX)

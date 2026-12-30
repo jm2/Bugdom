@@ -27,11 +27,15 @@
 // - https://forums3.armagetronad.net/viewtopic.php?f=12&t=3364&start=15
 //   The people who found the basis for the current approach.
 
-#if !(__APPLE__) || OSXPPC
+#if __APPLE__
+	#include <TargetConditionals.h>
+#endif
+
+#if !(__APPLE__) || !TARGET_OS_OSX || OSXPPC
 
 void SetMacLinearMouse(int linear)
 {
-	// no-op on non-Apple systems
+	// no-op on non-Mac systems (iOS, iPadOS and tvOS have no IOKit HID parameters)
 	(void) linear;
 }
 
@@ -140,4 +144,4 @@ void SetMacLinearMouse(int linear)
 	}
 }
 
-#endif  // __APPLE__
+#endif  // macOS

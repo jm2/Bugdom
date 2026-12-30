@@ -74,7 +74,7 @@ bool DoLevelSelect(void)
 
 		bool button = IsAnalogCursorClicked();
 
-		if (!button && GetSkipScreenInput())
+		if (GetNewKeyState(kKey_UI_Cancel) || (!button && GetSkipScreenInput()))
 		{
 			proceed = false;
 			break;

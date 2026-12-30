@@ -10,6 +10,7 @@
 /****************************/
 
 #include "game.h"
+#include "touch_controls.h"
 
 
 /****************************/
@@ -243,8 +244,14 @@ void InitPrefs(void)
 	gGamePrefs.vsync				= true;
 	gGamePrefs.antialiasingLevel	= 0;
 	gGamePrefs.displayNumMinus1		= 0;
+	gGamePrefs.touchOverlayMode		= kTouchOverlayMode_Auto;
+	gGamePrefs.touchStickLayout		= kTouchStickLayout_Fixed;
+	gGamePrefs.touchOpacity			= kTouchOpacity_Medium;
+	gGamePrefs.touchScale			= TouchControls_GetDefaultScale();
 
 	LoadPrefs(&gGamePrefs);							// attempt to read from prefs file		
+
+	Smoke_ApplyPrefsOverrides();
 }
 
 #pragma mark -
@@ -339,7 +346,8 @@ static void PlayArea(void)
 float killDelay = KILL_DELAY;						// time to wait after I'm dead before fading out
 float fps;
 
-	gIsInGame = true;
+	ConsumePendingBackgroundPause();				// drop a stale flag left over from loading...
+	gIsInGame = true;								// ...before backgrounding can raise a fresh one
 	CaptureMouse(true);
 	
 	UpdateInput();
@@ -392,7 +400,9 @@ float fps;
 
 			/* SEE IF PAUSE GAME */
 
-		if (GetNewKeyState(kKey_Pause) || IsCmdQPressed())		// see if pause/abort
+		Boolean backgroundPause = ConsumePendingBackgroundPause();		// app went to the background (mobile)
+
+		if (GetNewKeyState(kKey_Pause) || IsCmdQPressed() || backgroundPause)		// see if pause/abort
 		{
 			CaptureMouse(false);
 			DoPaused();
@@ -412,8 +422,13 @@ float fps;
 		}
 
 			/* CHECK FOR CHEATS */
-			
+
 		CheckForCheats();
+
+			/* HEADLESS SMOKE TEST: STOP AFTER N FRAMES */
+
+		if (Smoke_ShouldEndLevel())
+			break;
 					
 			
 			/* SEE IF GOT KILLED */
@@ -790,6 +805,61 @@ static void CheckDebugShortcutKeysOnBoot(void)
 
 
 
+/********************* HEADLESS SMOKE TEST ***********************/
+//
+// See smoketest.h. Plays one level (or shows one screen) for a fixed number of frames
+// with real game logic, then tears everything down and returns to the shell.
+//
+
+static void DoSmokeTest(void)
+{
+	if (gSmoke.level >= 0)
+	{
+		InitInventoryForGame();
+		gGameOverFlag = false;
+		gRealLevel = gSmoke.level;
+		gLevelType = gLevelTable[gRealLevel].levelType;
+		gAreaNum = gLevelTable[gRealLevel].areaNum;
+
+		InitArea();
+		PlayArea();
+		CleanupLevel();
+
+		SDL_Log("SMOKE: level %d rendered %d frames", gRealLevel, gSmoke.frameCounter);
+		return;
+	}
+
+	const char* s = gSmoke.screen;
+	if		(0 == SDL_strcmp(s, "title"))		DoTitleScreen();
+	else if (0 == SDL_strcmp(s, "mainmenu"))	DoMainMenu();
+	else if (0 == SDL_strcmp(s, "settings"))	DoSettingsScreen();
+	else if (0 == SDL_strcmp(s, "levelselect"))	DoLevelSelect();
+	else if (0 == SDL_strcmp(s, "highscores"))	ShowHighScoresScreen(0);
+	else if (0 == SDL_strcmp(s, "fileselect"))	DoFileSelectScreen(FILE_SELECT_SCREEN_TYPE_LOAD);
+	else if (0 == SDL_strcmp(s, "bonus"))		{ InitInventoryForGame(); DoBonusScreen(); }
+	else if (0 == SDL_strcmp(s, "paused"))
+	{
+		InitInventoryForGame();
+		gRealLevel = 1;
+		gLevelType = gLevelTable[gRealLevel].levelType;
+		gAreaNum = gLevelTable[gRealLevel].areaNum;
+		InitArea();
+		gIsInGame = true;									// as in PlayArea
+		QD3D_DrawScene(gGameViewInfoPtr, DrawTerrain);
+		DoPaused();
+	}
+	else
+	{
+		SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "SMOKE: unknown screen \"%s\"", s);
+		ExitToShell();
+	}
+
+	// The screen returned on its own before the frame budget ran out (e.g. it timed out).
+	SDL_Log("SMOKE: screen \"%s\" rendered %d frames", s, gSmoke.frameCounter);
+	ExitToShell();
+}
+
+
 #pragma mark -
 
 /************************************************************/
@@ -808,6 +878,7 @@ unsigned long	someLong;
 	TryOpenGamepad(true);
 
 	ToolBoxInit();
+	InstallInputEventWatch();
 
 			/* INIT SOME OF MY STUFF */
 
@@ -826,6 +897,8 @@ unsigned long	someLong;
 	LoadInfobarArt();
 	
 	GetDateTime ((unsigned long *)(&someLong));		// init random seed
+	if (gSmoke.active)
+		someLong = 0;								// reproducible smoke runs
 	SetMyRandomSeed(someLong);
 
 
@@ -833,6 +906,13 @@ unsigned long	someLong;
 			/* DO INTRO */
 
 	Pomme_FlushPtrTracking(false);
+
+	if (gSmoke.active)
+	{
+		SDL_HideCursor();
+		DoSmokeTest();
+		return 0;
+	}
 
 	DoLegalScreen();
 

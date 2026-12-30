@@ -11,7 +11,6 @@
 /****************************/
 
 #include "game.h"
-#include <SDL3/SDL_opengl.h>
 
 
 /****************************/
@@ -152,7 +151,7 @@ QD3DSetupOutputType	*outputPtr;
 
 				/* SET UP OPENGL RENDERER PROPERTIES NOW THAT WE HAVE A CONTEXT */
 
-	SDL_GL_SetSwapInterval(gGamePrefs.vsync);
+	Render_SetSwapInterval(gGamePrefs.vsync);
 
 	CreateLights(&setupDefPtr->lights);
 
@@ -219,14 +218,13 @@ static void CreateLights(QD3DLightDefType *lightDefPtr)
 
 	if (lightDefPtr->ambientBrightness != 0)						// see if ambient exists
 	{
-		GLfloat ambient[4] =
+		TQ3ColorRGB ambient =
 		{
 			lightDefPtr->ambientBrightness * lightDefPtr->ambientColor.r,
 			lightDefPtr->ambientBrightness * lightDefPtr->ambientColor.g,
 			lightDefPtr->ambientBrightness * lightDefPtr->ambientColor.b,
-			1
 		};
-		glLightModelfv(GL_LIGHT_MODEL_AMBIENT, ambient);
+		Render_SetAmbientLight(&ambient);
 	}
 
 			/**********************/
@@ -235,37 +233,23 @@ static void CreateLights(QD3DLightDefType *lightDefPtr)
 
 	for (int i = 0; i < lightDefPtr->numFillLights; i++)
 	{
-		static GLfloat lightamb[4] = { 0.0, 0.0, 0.0, 1.0 };
-		GLfloat lightVec[4];
-		GLfloat	diffuse[4];
-
 					/* SET FILL DIRECTION */
 
 		Q3Vector3D_Normalize(&lightDefPtr->fillDirection[i], &lightDefPtr->fillDirection[i]);
-		lightVec[0] = -lightDefPtr->fillDirection[i].x;		// negate vector because OGL is stupid
-		lightVec[1] = -lightDefPtr->fillDirection[i].y;
-		lightVec[2] = -lightDefPtr->fillDirection[i].z;
-		lightVec[3] = 0;									// when w==0, this is a directional light, if 1 then point light
-		glLightfv(GL_LIGHT0+i, GL_POSITION, lightVec);
+		Render_SetFillLightDirection(i, &lightDefPtr->fillDirection[i]);
 
 					/* SET COLOR */
 
-		glLightfv(GL_LIGHT0+i, GL_AMBIENT, lightamb);
-
-		diffuse[0] = lightDefPtr->fillColor[i].r * lightDefPtr->fillBrightness[i];
-		diffuse[1] = lightDefPtr->fillColor[i].g * lightDefPtr->fillBrightness[i];
-		diffuse[2] = lightDefPtr->fillColor[i].b * lightDefPtr->fillBrightness[i];
-		diffuse[3] = 1;
-
-		glLightfv(GL_LIGHT0+i, GL_DIFFUSE, diffuse);
-
-		glEnable(GL_LIGHT0+i);								// enable the light
+		TQ3ColorRGB diffuse =
+		{
+			lightDefPtr->fillColor[i].r * lightDefPtr->fillBrightness[i],
+			lightDefPtr->fillColor[i].g * lightDefPtr->fillBrightness[i],
+			lightDefPtr->fillColor[i].b * lightDefPtr->fillBrightness[i],
+		};
+		Render_SetFillLightColor(i, &diffuse);
 	}
 
-	for (int i = lightDefPtr->numFillLights; i < MAX_FILL_LIGHTS; i++)
-	{
-		glDisable(GL_LIGHT0 + i);
-	}
+	Render_SetNumFillLights(lightDefPtr->numFillLights);		// enable the lights
 }
 
 
@@ -275,6 +259,18 @@ void QD3D_DrawScene(QD3DSetupOutputType *setupInfo, void (*drawRoutine)(const QD
 {
 	GAME_ASSERT(setupInfo);
 	GAME_ASSERT(setupInfo->isActive);									// make sure it's legit
+
+			/* SKIP THE FRAME WHILE THE APP IS IN THE BACKGROUND */
+			//
+			// iOS forbids GPU work in the background. Nothing in the draw routines has
+			// to run every frame (terrain supertiles are freed by DoMyTerrainUpdate),
+			// so drop the whole frame and don't spin the CPU while we wait.
+
+	if (!Render_CanDraw())
+	{
+		SDL_Delay(16);
+		return;
+	}
 
 			/* START RENDERING */
 
@@ -334,9 +330,13 @@ void QD3D_DrawScene(QD3DSetupOutputType *setupInfo, void (*drawRoutine)(const QD
 		}
 	}
 
+	TouchInput_DrawOverlay();		// on-screen touch controls, over everything
+
 	Render_EndFrame();
 
-	SDL_GL_SwapWindow(gSDLWindow);
+	Smoke_OnFrameRendered();
+
+	Render_SwapWindow();
 }
 
 
@@ -531,6 +531,13 @@ void QD3D_CalcFramesPerSecond(void)
 		performanceFrequency = SDL_GetPerformanceFrequency();
 	}
 
+	if (gSmoke.active)									// headless smoke tests run on a fixed timestep
+	{
+		gFramesPerSecond = 30.0f;
+		gFramesPerSecondFrac = 1.0f / gFramesPerSecond;
+		return;
+	}
+
 	slow_down:
 	currTime = SDL_GetPerformanceCounter();
 	uint64_t deltaTime = currTime - prevTime;
@@ -598,10 +605,10 @@ void ShowNormal(TQ3Point3D *where, TQ3Vector3D *normal)
 
 void DrawNormal(void)
 {
-	glBegin(GL_LINES);
-	glVertex3f(gNormalWhere.x, gNormalWhere.y, gNormalWhere.z);
-	glVertex3f(gNormalWhere.x + gNormal.x * 400.0f, gNormalWhere.y + gNormal.y * 400.0f, gNormalWhere.z + gNormal.z * 400.0f);
-	glEnd();
+	Render_DebugLinesBegin(GL_LINES);
+	Render_DebugLinesVertex(gNormalWhere.x, gNormalWhere.y, gNormalWhere.z);
+	Render_DebugLinesVertex(gNormalWhere.x + gNormal.x * 400.0f, gNormalWhere.y + gNormal.y * 400.0f, gNormalWhere.z + gNormal.z * 400.0f);
+	Render_DebugLinesEnd();
 }
 
 /************ LAY OUT TEXT IN DEBUG TEXT MESH *****************/

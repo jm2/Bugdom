@@ -246,7 +246,7 @@ long				count;
 
 				/* OPEN FILE */
 					
-	FSMakeFSSpec(gPrefsFolderVRefNum, gPrefsFolderDirID, ":Bugdom:HighScores", &file);
+	FSMakeFSSpec(gPrefsFolderVRefNum, gPrefsFolderDirID, ":" PREFS_FOLDER_NAME ":HighScores", &file);
 	iErr = FSpOpenDF(&file, fsRdWrPerm, &refNum);
 	if (iErr)
 	{
@@ -259,7 +259,9 @@ err:
 				
 	count = sizeof(HighScoreType) * NUM_SCORES;
 	FSWrite(refNum, &count, (Ptr)&gHighScores[0]);
-	FSClose(refNum);			
+	FSClose(refNum);
+
+	NoteUserFileChanged("HighScores");
 
 }
 
@@ -389,8 +391,14 @@ short		i;
 		
 	gEnteringName = true;
 
+	// Receive typed characters (SDL3 delivers SDL_EVENT_TEXT_INPUT only while text input
+	// is active); on phones and tablets this also brings up the on-screen keyboard.
+	TypedInput_Start();
+	SDL_StartTextInput(gSDLWindow);
+
 	float keyRepeatTimer = 0;
 	char newKey = '\0';
+	Boolean confirmed = false;
 		
 	do
 	{
@@ -402,7 +410,31 @@ short		i;
 		UpdateInput();
 
 		newKey = '\0';
-		bool canRepeat = true;
+
+		// The keyboard: typed text and its editing keys, applied in the order they were typed.
+		// One text event can hold several characters, and a Backspace or Return pressed in
+		// the same event pump must still act only on what was typed before it.
+		for (char c = TypedInput_Pop(); c; c = TypedInput_Pop())
+		{
+			if (c == CHAR_RETURN)
+			{
+				confirmed = true;
+				break;
+			}
+
+			if (c == CHAR_UP || c == CHAR_DOWN)
+				gCursorObj->StatusBits |= STATUS_BIT_HIDDEN;
+			else if (c == CHAR_LEFT || c == CHAR_RIGHT || c == CHAR_DELETE || c == CHAR_FORWARD_DELETE)
+				gCursorObj->StatusBits &= ~STATUS_BIT_HIDDEN;
+
+			gCursorObj->SpecialF[0] = 0.3f;
+			TypeNewKey(c);
+			UpdateNameAndCursor(true, LEFT_EDGE, 0, 0);
+		}
+
+		// The gamepad and the touch overlay, held to repeat. The keyboard's own presses of these
+		// keys came through the queue above, so they are left out here.
+		#define HELD_OFF_KEYBOARD(key) (GetKeyState(key) && !IsKeyHeldOnKeyboard(key))
 
 		TQ3Vector2D thumbstick = GetThumbStickVector(false);
 		thumbstick.x = roundf(thumbstick.x);
@@ -413,46 +445,55 @@ short		i;
 			thumbstick.y = 0;
 		}
 
-		if (GetKeyState(kKey_UI_CharLeft) || thumbstick.x < 0)
+		if (confirmed)
+		{
+			// Return was typed: nothing more to edit
+		}
+		else if (HELD_OFF_KEYBOARD(kKey_UI_CharLeft) || thumbstick.x < 0)
 		{
 			newKey = CHAR_LEFT;
 			gCursorObj->StatusBits &= ~STATUS_BIT_HIDDEN;
 		}
-		else if (GetKeyState(kKey_UI_CharRight) || thumbstick.x > 0)
+		else if (HELD_OFF_KEYBOARD(kKey_UI_CharRight) || thumbstick.x > 0)
 		{
 			newKey = CHAR_RIGHT;
 			gCursorObj->StatusBits &= ~STATUS_BIT_HIDDEN;
 		}
-		else if (GetKeyState(kKey_UI_CharDelete))
+		else if (HELD_OFF_KEYBOARD(kKey_UI_CharDelete))
 		{
 			newKey = CHAR_DELETE;
 			gCursorObj->StatusBits &= ~STATUS_BIT_HIDDEN;
 		}
-		else if (GetKeyState(kKey_UI_CharDeleteFwd))
+		else if (HELD_OFF_KEYBOARD(kKey_UI_CharDeleteFwd))
 		{
 			newKey = CHAR_FORWARD_DELETE;
 			gCursorObj->StatusBits &= ~STATUS_BIT_HIDDEN;
 		}
-		else if (GetKeyState(kKey_UI_CharMM) || thumbstick.y < 0)
+		else if (HELD_OFF_KEYBOARD(kKey_UI_CharMM) || thumbstick.y < 0)
 		{
 			newKey = CHAR_UP;
 			gCursorObj->StatusBits |= STATUS_BIT_HIDDEN;
 		}
-		else if (GetKeyState(kKey_UI_CharPP) || thumbstick.y > 0)
+		else if (HELD_OFF_KEYBOARD(kKey_UI_CharPP) || thumbstick.y > 0)
 		{
 			newKey = CHAR_DOWN;
 			gCursorObj->StatusBits |= STATUS_BIT_HIDDEN;
 		}
-		else if (GetNewKeyState(kKey_UI_CharOK)
-			|| GetNewKeyState_SDL(SDL_SCANCODE_RETURN)
-			|| GetNewKeyState_SDL(SDL_SCANCODE_KP_ENTER))
+		else if (GetNewKeyState(kKey_UI_CharOK) && !IsKeyHeldOnKeyboard(kKey_UI_CharOK))
 		{
 			newKey = CHAR_RETURN;
+			confirmed = true;
 		}
-		else
+
+		#undef HELD_OFF_KEYBOARD
+
+		// Tapping the screen brings the on-screen keyboard back if it was dismissed
+		if (FlushMouseButtonPress()
+			&& SDL_HasScreenKeyboardSupport()
+			&& !SDL_ScreenKeyboardShown(gSDLWindow))
 		{
-			newKey = gTypedAsciiKey;
-			canRepeat = false;
+			SDL_StopTextInput(gSDLWindow);
+			SDL_StartTextInput(gSDLWindow);
 		}
 
 
@@ -462,7 +503,7 @@ short		i;
 			{
 				gCursorObj->SpecialF[0] = 0.3f;
 
-				keyRepeatTimer = canRepeat ? 0.15f: 1000;
+				keyRepeatTimer = 0.15f;
 
 				TypeNewKey(newKey);
 				UpdateNameAndCursor(true, LEFT_EDGE, 0, 0);
@@ -487,10 +528,12 @@ short		i;
 				
 		QD3D_DrawScene(gGameViewInfoPtr,DrawObjects);	
 		DoSDLMaintenance();
-	} while (newKey != CHAR_RETURN);
+	} while (!confirmed);
 
 			/* CLEANUP */
 
+	SDL_StopTextInput(gSDLWindow);
+	TypedInput_Stop();
 	DeleteAllObjects();
 	gEnteringName = false;
 }

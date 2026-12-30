@@ -3,6 +3,11 @@
 - **1.3.5 (NOT RELEASED YET)**
     - Ported to SDL 3
     - New setting: preferred display
+    - New platforms: Android, iOS/iPadOS and tvOS (sideloadable builds from GitHub Releases)
+    - Touch controls for phones, tablets and touchscreen computers, with settings for stick placement, opacity and size
+    - Gamepads steer an on-screen pointer in menus on phones, tablets and Apple TV, including the Siri Remote
+    - New shader-based renderer: OpenGL 3.3 Core on Windows and Linux, OpenGL 4.1 Core on macOS, OpenGL ES 3.0 on mobile
+    - Windows on ARM64 builds
     - **NOTE:** The Mac version now requires macOS 10.13.
 
 - **1.3.4 (January 3, 2024)**

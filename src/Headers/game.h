@@ -9,6 +9,13 @@
 #define _Static_assert static_assert
 #endif
 
+// Phones, tablets and Apple TV: always fullscreen, single display, touch/remote first.
+#if defined(SDL_PLATFORM_ANDROID) || defined(SDL_PLATFORM_IOS) || defined(SDL_PLATFORM_TVOS)
+	#define BUGDOM_MOBILE 1
+#else
+	#define BUGDOM_MOBILE 0
+#endif
+
 #ifdef __cplusplus
 extern "C"
 {
@@ -58,6 +65,8 @@ extern "C"
 #include "tga.h"
 #include "tween.h"
 #include "mousesmoothing.h"
+#include "smoketest.h"
+#include "touch_input.h"
 #include "frustumculling.h"
 #include "structformats.h"
 
@@ -139,7 +148,6 @@ extern	TerrainInfoMatrixType		**gMapInfoMatrix;
 extern	TerrainItemEntryType		**gTerrainItemLookupTableX;
 extern	TerrainItemEntryType 		**gMasterItemList;
 extern	TerrainYCoordType			**gMapYCoords;
-extern	char						gTypedAsciiKey;
 extern	const char					*kLevelNames[NUM_LEVELS];
 extern	const RenderModifiers		kDefaultRenderMods_UI;
 extern	const RenderModifiers		kDefaultRenderMods_DebugUI;
