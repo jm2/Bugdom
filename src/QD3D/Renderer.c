@@ -75,6 +75,7 @@ static void BeginShadingPass(const MeshQueueEntry* entry);
 static void PrepareOpaqueShading(const MeshQueueEntry* entry);
 static void PrepareAlphaShading(const MeshQueueEntry* entry);
 static void SendGeometry(const MeshQueueEntry* entry);
+static void ReserveStreamRoomForMesh(const TQ3TriMeshData* mesh);
 
 static void Render_InitGLResources(void);
 static void Render_DisposeGLResources(void);
@@ -1250,6 +1251,7 @@ void Render_FlushQueue(void)
 		if (!entry->meshIsTransparent)
 		{
 			// If the mesh is opaque, draw it now
+			ReserveStreamRoomForMesh(entry->mesh);
 			BeginShadingPass(entry);
 			PrepareOpaqueShading(entry);
 			SendGeometry(entry);
@@ -1263,6 +1265,7 @@ void Render_FlushQueue(void)
 			// If a transparent mesh wants to write to the Z-buffer, do it now
 			if (!(entry->mods->statusBits & STATUS_BIT_NOZWRITE))
 			{
+				ReserveStreamRoomForMesh(entry->mesh);
 				BeginDepthPass(entry);
 				SendGeometry(entry);
 			}
@@ -1284,6 +1287,7 @@ void Render_FlushQueue(void)
 		for (int i = 0; i < numDeferredColorMeshes; i++)
 		{
 			const MeshQueueEntry* entry = gMeshQueuePtrs[i];
+			ReserveStreamRoomForMesh(entry->mesh);
 			BeginShadingPass(entry);
 			PrepareAlphaShading(entry);
 			SendGeometry(entry);
@@ -1485,26 +1489,44 @@ static inline size_t AlignUp(size_t n)
 	return (n + (STREAM_ALIGNMENT - 1)) & ~(size_t)(STREAM_ALIGNMENT - 1);
 }
 
+// Makes sure the next `bytes` (already aligned) fit in a streaming buffer, orphaning it
+// (and growing it if needed) if they don't.
+static void EnsureStreamRoom(GLenum target, size_t* capacity, size_t* offset, size_t bytes)
+{
+	if (*offset + bytes <= *capacity)
+		return;
+
+	while (*capacity < bytes)
+		*capacity *= 2;
+	glBufferData(target, (GLsizeiptr) *capacity, NULL, GL_STREAM_DRAW);		// orphan
+	*offset = 0;
+}
+
 // Reserves space for `bytes` in a streaming buffer, orphaning it if it's full.
 // Returns the byte offset to write to.
 static size_t ReserveStream(GLenum target, size_t* capacity, size_t* offset, size_t bytes)
 {
 	size_t aligned = AlignUp(bytes);
-
-	if (*offset + aligned > *capacity)
-	{
-		if (aligned > *capacity)
-		{
-			while (*capacity < aligned)
-				*capacity *= 2;
-		}
-		glBufferData(target, (GLsizeiptr) *capacity, NULL, GL_STREAM_DRAW);		// orphan
-		*offset = 0;
-	}
+	EnsureStreamRoom(target, capacity, offset, aligned);
 
 	size_t at = *offset;
 	*offset += aligned;
 	return at;
+}
+
+// A mesh streams up to four vertex attributes, one BindAttribArray at a time. Orphaning
+// the vertex buffer between two of them would lose the ones already sent, since attribute
+// pointers name the buffer object, not its old storage. So reserve room for all of them
+// before the first one goes out.
+static void ReserveStreamRoomForMesh(const TQ3TriMeshData* mesh)
+{
+	size_t n = (size_t) mesh->numPoints;
+	size_t worstCase =
+			AlignUp(sizeof(TQ3Point3D) * n)			// positions
+			+ AlignUp(sizeof(TQ3Param2D) * n)		// UVs
+			+ AlignUp(sizeof(TQ3Vector3D) * n)		// normals
+			+ AlignUp(sizeof(TQ3ColorRGBA) * n);	// vertex colors
+	EnsureStreamRoom(GL_ARRAY_BUFFER, &gStreamVBOCapacity, &gStreamVBOOffset, worstCase);
 }
 
 static size_t StreamVertexData(const void* data, size_t bytes)

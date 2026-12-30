@@ -260,6 +260,18 @@ void QD3D_DrawScene(QD3DSetupOutputType *setupInfo, void (*drawRoutine)(const QD
 	GAME_ASSERT(setupInfo);
 	GAME_ASSERT(setupInfo->isActive);									// make sure it's legit
 
+			/* SKIP THE FRAME WHILE THE APP IS IN THE BACKGROUND */
+			//
+			// iOS forbids GPU work in the background. Nothing in the draw routines has
+			// to run every frame (terrain supertiles are freed by DoMyTerrainUpdate),
+			// so drop the whole frame and don't spin the CPU while we wait.
+
+	if (!Render_CanDraw())
+	{
+		SDL_Delay(16);
+		return;
+	}
+
 			/* START RENDERING */
 
 	Render_StartFrame();
