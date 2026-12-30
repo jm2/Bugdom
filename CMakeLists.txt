@@ -767,6 +767,10 @@ if(BUILD_TESTING)
 		${CMAKE_SOURCE_DIR}/Tests/RendererMathTests.c
 		${GAME_SRCDIR}/QD3D/RendererMath.c)
 
+	bugdom_add_unit_test(TypedInputTests
+		${CMAKE_SOURCE_DIR}/Tests/TypedInputTests.c
+		${GAME_SRCDIR}/System/TypedInput.c)
+
 	# Android asset extraction, exercised on desktop against a fixture Data folder in a
 	# scratch directory that AndroidBuildTests.py provides.
 	bugdom_add_test_executable(AssetExtractionTests

@@ -450,6 +450,15 @@ Boolean GetKeyState_SDL(unsigned short key)
 }
 
 
+Boolean IsKeyHeldOnKeyboard(unsigned short key)
+{
+	GAME_ASSERT(key < kKey_MAX);
+	const KeyBinding* kb = &gKeyBindings[key];
+	return (kb->key1 && GetKeyState_SDL(kb->key1))
+		|| (kb->key2 && GetKeyState_SDL(kb->key2));
+}
+
+
 /****************** GET NEW KEY STATE ***********/
 
 static inline Boolean PeekNewKeyState(unsigned short key)

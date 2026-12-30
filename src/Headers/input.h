@@ -18,15 +18,7 @@ enum
 };
 
 
-			/* ASCII */
-			
-#define	CHAR_RETURN			0x0d	/* ASCII code for Return key */
-#define CHAR_UP				0x1e
-#define CHAR_DOWN			0x1f
-#define	CHAR_LEFT			0x1c
-#define	CHAR_RIGHT			0x1d
-#define	CHAR_DELETE			0x08
-#define CHAR_FORWARD_DELETE	0x7f
+#include "typed_input.h"			// CHAR_ codes
 
 
 	/* KEYBOARD EQUATE */
@@ -79,6 +71,7 @@ void UpdateInput(void);
 Boolean GetNewKeyState(unsigned short key);
 Boolean GetKeyState_SDL(unsigned short sdlScanCode);
 Boolean GetKeyState(unsigned short key);
+Boolean IsKeyHeldOnKeyboard(unsigned short key);		// either of the key's keyboard bindings is down
 Boolean GetNewKeyState_SDL(unsigned short sdlScanCode);
 Boolean GetSkipScreenInput(void);
 Boolean IsCmdQPressed(void);
