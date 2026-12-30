@@ -4,7 +4,6 @@ import importlib.util
 import json
 import os
 from pathlib import Path
-import shutil
 import sys
 import tempfile
 import unittest
@@ -24,9 +23,17 @@ class FakeGitHub:
         self.calls = []
         self.draft = existing
         self.public = False
-        self.uploaded = []
-        self.assets = []
+        self.assets = []            # the draft's assets, as `gh release view --json assets` lists them
+        self.contents = {}          # asset name -> bytes stored on the release
         self.body = "Existing notes"
+
+    def store(self, file, clobber):
+        # Like the GitHub CLI: an asset name that's already there needs --clobber.
+        if file.name in self.contents and not clobber:
+            raise RuntimeError(f"asset under the same name already exists: {file.name}")
+        self.contents[file.name] = file.read_bytes()
+        if not any(asset["name"] == file.name for asset in self.assets):
+            self.assets.append({"name": file.name})
 
     def call(self, *args, optional=False):
         self.calls.append(args)
@@ -41,21 +48,26 @@ class FakeGitHub:
         if command == "upload":
             assert self.draft and not self.public
             if self.failure == "upload":
-                raise RuntimeError("Injected partial upload failure")
-            self.uploaded = [Path(a) for a in args[3:] if a != "--clobber"]
+                raise RuntimeError("Injected upload failure")
+            for file in (Path(a) for a in args[3:] if a != "--clobber"):
+                self.store(file, "--clobber" in args)
+                if self.failure == "partial":
+                    self.failure = None         # the retry goes through
+                    raise RuntimeError("Injected failure after the first asset")
         if command == "download":
             if self.failure == "download":
                 raise RuntimeError("Injected verification download failure")
             directory = Path(args[args.index("--dir") + 1])
             directory.mkdir()
-            for file in self.uploaded:
-                shutil.copyfile(file, directory / file.name)
+            for name, data in self.contents.items():
+                (directory / name).write_bytes(data)
+            first = next(iter(self.contents))
             if self.failure == "corrupt":
-                (directory / self.uploaded[0].name).write_text("corrupted")
+                (directory / first).write_text("corrupted")
             if self.failure == "missing":
-                (directory / self.uploaded[0].name).unlink()
+                (directory / first).unlink()
         if command == "edit" and "--draft=false" in args:
-            assert self.draft and self.uploaded
+            assert self.draft and self.contents
             self.public = True
             self.draft = False
         return ""
@@ -115,6 +127,17 @@ class ReleaseTests(unittest.TestCase):
             release.publish(self.upload, "v3.1.1", self.needs, github)
             self.assertTrue(github.public)
             self.assertEqual(github.calls[-1], ("release", "edit", "v3.1.1", "--draft=false", "--verify-tag"))
+
+    def test_resume_after_partial_upload(self):
+        github = FakeGitHub("partial")
+        with self.assertRaises(RuntimeError):
+            release.publish(self.upload, "v3.1.1", self.needs, github)
+        self.assertTrue(github.draft)
+        self.assertFalse(github.public)
+        self.assertEqual(len(github.assets), 1)     # the draft keeps the interrupted upload
+        release.publish(self.upload, "v3.1.1", self.needs, github)
+        self.assertTrue(github.public)
+        self.assertEqual(sorted(github.contents), sorted(p.name for p in self.upload.iterdir()))
 
     def test_missing_artifact_and_invalid_checksum(self):
         next(self.artifacts.iterdir()).unlink()

@@ -8,6 +8,8 @@ BUGDOM_SMOKE_* environment hooks (see src/Headers/smoketest.h). Each level or me
 screen must render its frame budget and exit cleanly, with no sanitizer reports.
 """
 
+from __future__ import annotations
+
 import argparse
 import os
 from pathlib import Path
