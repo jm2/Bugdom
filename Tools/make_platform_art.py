@@ -85,6 +85,23 @@ def square_icon(scene: Image.Image, size: int) -> Image.Image:
 	return icon.convert("RGB")
 
 
+def front_layer(width: int, height: int) -> Image.Image:
+	"""Rollie alone on a transparent canvas: the tvOS icon's parallax front layer.
+
+	He stands in the lower right, clear of the BUGDOM logo in the back layer, and
+	inside the area that stays visible when tvOS crops and scales a focused icon.
+	"""
+	rollie = Image.open(ROLLIE).convert("RGBA")
+	body = rollie.getchannel("A").point(lambda a: 255 if a > 200 else 0).getbbox()
+	scale = (height * 0.62) / (body[3] - body[1])
+	rollie = rollie.resize((round(rollie.width * scale), round(rollie.height * scale)), Image.LANCZOS)
+	body_cx = (body[0] + body[2]) / 2 * scale
+	body_cy = (body[1] + body[3]) / 2 * scale
+	layer = Image.new("RGBA", (width, height))
+	layer.alpha_composite(rollie, (round(width * 0.73 - body_cx), round(height * 0.60 - body_cy)))
+	return layer
+
+
 def rounded(icon: Image.Image, radius_frac: float = 0.18) -> Image.Image:
 	"""Legacy Android launchers show the bitmap as-is: round its corners."""
 	ss = 4
@@ -123,12 +140,14 @@ def main() -> int:
 	# iOS: a single 1024 marketing icon; Xcode derives the rest. Must be opaque.
 	save_png(icon, ROOT / "iOSBuild/Bugdom/Assets.xcassets/AppIcon.appiconset/Icon-1024.png")
 
-	# tvOS: layered app icon (scene behind, Rollie in front for the parallax effect)
-	# and the top-shelf banners.
+	# tvOS: layered app icon (scene behind, Rollie in front for the parallax effect;
+	# tvOS wants at least two layers with art, the middle one stays empty) and the
+	# top-shelf banners.
 	tv_logo = wide.crop((1000, 0, 2200, 720))			# ladybug + BUGDOM logo, 5:3
 	for stack, (w, h) in (("App Icon - App Store.imagestack", (1280, 768)), ("App Icon.imagestack", (400, 240))):
 		back = tv_logo.resize((w, h), Image.LANCZOS)
 		save_png(back, TV_BRAND / stack / "Back.imagestacklayer/Content.imageset" / f"Icon-{w}x{h}.png")
+		save_png(front_layer(w, h), TV_BRAND / stack / "Front.imagestacklayer/Content.imageset" / f"Icon-{w}x{h}.png")
 	save_png(shelf, TV_BRAND / "Top Shelf Image.imageset/TopShelf-1920x720.png")
 	save_png(wide, TV_BRAND / "Top Shelf Image Wide.imageset/TopShelf-2320x720.png")
 

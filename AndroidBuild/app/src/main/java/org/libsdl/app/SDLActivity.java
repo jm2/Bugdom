@@ -1572,6 +1572,10 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
     /** Result of current messagebox. Also used for blocking the calling thread. */
     protected final int[] messageboxSelection = new int[1];
 
+    /** Local patch: set (under messageboxSelection's lock) once the messagebox is dismissed,
+     *  so a dismissal that comes before the calling thread starts waiting isn't lost. */
+    protected boolean messageboxDismissed;
+
     /**
      * This method is called by SDL using JNI.
      * Shows the messagebox from UI thread and block calling thread.
@@ -1591,7 +1595,10 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
             final String[] buttonTexts,
             final int[] colors) {
 
-        messageboxSelection[0] = -1;
+        synchronized (messageboxSelection) {
+            messageboxSelection[0] = -1;
+            messageboxDismissed = false;
+        }
 
         // sanity checks
 
@@ -1623,16 +1630,18 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
 
         synchronized (messageboxSelection) {
             try {
-                messageboxSelection.wait();
+                while (!messageboxDismissed) {
+                    messageboxSelection.wait();
+                }
             } catch (InterruptedException ex) {
                 ex.printStackTrace();
                 return -1;
             }
+
+            // return selected value
+
+            return messageboxSelection[0];
         }
-
-        // return selected value
-
-        return messageboxSelection[0];
     }
 
     protected void messageboxCreateAndShow(Bundle args) {
@@ -1671,6 +1680,7 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
             @Override
             public void onDismiss(DialogInterface unused) {
                 synchronized (messageboxSelection) {
+                    messageboxDismissed = true;
                     messageboxSelection.notify();
                 }
             }

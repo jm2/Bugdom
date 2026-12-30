@@ -349,17 +349,23 @@ public class HIDDeviceManager {
         if (usbDevice == null) {
             return;
         }
-        List<Integer> devices = new ArrayList<Integer>();
-        for (HIDDevice device : mDevicesById.values()) {
-            if (usbDevice.equals(device.getDevice())) {
-                devices.add(device.getId());
+        // Local patch: this runs on the main thread while SDL's thread may still be adding
+        // devices (connectHIDDeviceUSB, under the manager lock), so take the matching devices
+        // out of the map under the same lock. Shut them down and notify SDL after releasing it.
+        List<HIDDevice> devices = new ArrayList<HIDDevice>();
+        synchronized (this) {
+            for (HIDDevice device : mDevicesById.values()) {
+                if (usbDevice.equals(device.getDevice())) {
+                    devices.add(device);
+                }
+            }
+            for (HIDDevice device : devices) {
+                mDevicesById.remove(device.getId());
             }
         }
-        for (int id : devices) {
-            HIDDevice device = mDevicesById.get(id);
-            mDevicesById.remove(id);
+        for (HIDDevice device : devices) {
             device.shutdown();
-            HIDDeviceDisconnected(id);
+            HIDDeviceDisconnected(device.getId());
         }
     }
 
@@ -369,14 +375,22 @@ public class HIDDeviceManager {
             return;
         }
         permission_granted = permission_granted && mUsbManager.hasPermission(usbDevice);
-        for (HIDDevice device : mDevicesById.values()) {
-            if (usbDevice.equals(device.getDevice())) {
-                boolean opened = false;
-                if (permission_granted) {
-                    opened = device.open();
+        // Local patch: find the devices under the manager lock (see handleUsbDeviceDetached),
+        // then open them and notify SDL without holding it.
+        List<HIDDevice> devices = new ArrayList<HIDDevice>();
+        synchronized (this) {
+            for (HIDDevice device : mDevicesById.values()) {
+                if (usbDevice.equals(device.getDevice())) {
+                    devices.add(device);
                 }
-                HIDDeviceOpenResult(device.getId(), opened);
             }
+        }
+        for (HIDDevice device : devices) {
+            boolean opened = false;
+            if (permission_granted) {
+                opened = device.open();
+            }
+            HIDDeviceOpenResult(device.getId(), opened);
         }
     }
 

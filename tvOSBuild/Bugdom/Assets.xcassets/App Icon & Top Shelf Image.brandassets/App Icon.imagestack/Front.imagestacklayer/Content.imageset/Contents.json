@@ -1,6 +1,7 @@
 {
   "images" : [
     {
+      "filename" : "Icon-400x240.png",
       "idiom" : "tv",
       "scale" : "1x"
     }

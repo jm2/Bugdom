@@ -599,8 +599,31 @@ foreach(_bugdom_apple_mobile iOS tvOS)
 		continue()
 	endif()
 	set(_bugdom_bundle_dir "${CMAKE_SOURCE_DIR}/${_bugdom_apple_mobile}Build/${GAME_TARGET}")
+	set(_bugdom_info_plist "${_bugdom_bundle_dir}/Info.plist")
+	if(NOT CMAKE_GENERATOR STREQUAL "Xcode")
+		# The plist uses Xcode build settings like $(EXECUTABLE_NAME), which only Xcode
+		# expands. Give other generators a copy with the real values.
+		file(READ "${_bugdom_info_plist}" _bugdom_plist_text)
+		foreach(_bugdom_setting
+				"EXECUTABLE_NAME=${GAME_TARGET}"
+				"PRODUCT_NAME=${GAME_TARGET}"
+				"PRODUCT_BUNDLE_IDENTIFIER=${GAME_IDENTIFIER}"
+				"MARKETING_VERSION=${GAME_VERSION}"
+				"CURRENT_PROJECT_VERSION=${APPLE_BUILD_NUMBER}")
+			string(REGEX MATCH "^[^=]+" _bugdom_setting_name "${_bugdom_setting}")
+			string(REGEX REPLACE "^[^=]+=" "" _bugdom_setting_value "${_bugdom_setting}")
+			string(REPLACE "$(${_bugdom_setting_name})" "${_bugdom_setting_value}" _bugdom_plist_text "${_bugdom_plist_text}")
+		endforeach()
+		if(_bugdom_plist_text MATCHES "\\$\\(([A-Za-z0-9_:]+)\\)")
+			message(FATAL_ERROR "${_bugdom_info_plist} uses the Xcode build setting $(${CMAKE_MATCH_1}), "
+				"which non-Xcode generators can't expand. Add it to the list above, or use -G Xcode.")
+		endif()
+		set(_bugdom_info_plist "${CMAKE_BINARY_DIR}/${_bugdom_apple_mobile}-Info.plist")
+		file(CONFIGURE OUTPUT "${_bugdom_info_plist}" CONTENT "${_bugdom_plist_text}" @ONLY)
+		set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_bugdom_bundle_dir}/Info.plist")
+	endif()
 	set_target_properties(${GAME_TARGET} PROPERTIES
-		MACOSX_BUNDLE_INFO_PLIST "${_bugdom_bundle_dir}/Info.plist"
+		MACOSX_BUNDLE_INFO_PLIST "${_bugdom_info_plist}"
 		XCODE_ATTRIBUTE_INFOPLIST_KEY_UILaunchStoryboardName "LaunchScreen"
 		XCODE_ATTRIBUTE_PRODUCT_BUNDLE_IDENTIFIER ${GAME_IDENTIFIER}
 		XCODE_ATTRIBUTE_MARKETING_VERSION ${GAME_VERSION}
@@ -678,14 +701,20 @@ if(APPLE AND NOT CMAKE_SYSTEM_NAME STREQUAL "iOS" AND NOT CMAKE_SYSTEM_NAME STRE
 	)
 endif()
 
+# Copies a target's runtime DLLs beside it. There may be none (static SDL, or a test
+# that links no DLL), and "copy_if_different" rejects an empty file list ("copy -t"
+# would accept one, but needs CMake 3.26), so do nothing in that case.
+function(bugdom_copy_runtime_dlls target)
+	add_custom_command(TARGET ${target} POST_BUILD
+		COMMAND "$<IF:$<BOOL:$<TARGET_RUNTIME_DLLS:${target}>>,${CMAKE_COMMAND};-E;copy_if_different;$<TARGET_RUNTIME_DLLS:${target}>;$<TARGET_FILE_DIR:${target}>,${CMAKE_COMMAND};-E;true>"
+		COMMAND_EXPAND_LISTS)
+endfunction()
+
 # Windows-specific libraries
 if(WIN32)
 	# Source-built SDL lives in a subdirectory. Put its runtime DLL beside the executable
 	# so local runs, CTest and packaging all use the same layout.
-	add_custom_command(TARGET ${GAME_TARGET} POST_BUILD
-		COMMAND ${CMAKE_COMMAND} -E copy_if_different
-			$<TARGET_RUNTIME_DLLS:${GAME_TARGET}> $<TARGET_FILE_DIR:${GAME_TARGET}>
-		COMMAND_EXPAND_LISTS)
+	bugdom_copy_runtime_dlls(${GAME_TARGET})
 
 	# When installing (cmake --install), copy Visual Studio redistributable DLLs to install location
 	include(InstallRequiredSystemLibraries)
@@ -721,10 +750,7 @@ if(BUILD_TESTING)
 			endif()
 		endif()
 		if(WIN32)
-			# Make SDL3.dll findable when ctest runs the test
-			add_custom_command(TARGET ${name} POST_BUILD
-				COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_RUNTIME_DLLS:${name}> $<TARGET_FILE_DIR:${name}>
-				COMMAND_EXPAND_LISTS)
+			bugdom_copy_runtime_dlls(${name})		# make SDL3.dll findable when ctest runs the test
 		endif()
 	endfunction()
 

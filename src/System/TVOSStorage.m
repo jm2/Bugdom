@@ -63,12 +63,14 @@ void TVOSStorage_BackupFile(const char* folderPath, const char* fileName)
 			return;
 
 		NSString* key = [kUserFileKeyPrefix stringByAppendingString:name];
-		NSData* data = [NSData dataWithContentsOfFile:[folder stringByAppendingPathComponent:name]];
+		NSString* path = [folder stringByAppendingPathComponent:name];
+		NSData* data = [NSData dataWithContentsOfFile:path];
 
 		// NSUserDefaults persists on its own; -synchronize is deprecated and not needed.
 		if (data)
 			[[NSUserDefaults standardUserDefaults] setObject:data forKey:key];
-		else
+		else if (![[NSFileManager defaultManager] fileExistsAtPath:path])
 			[[NSUserDefaults standardUserDefaults] removeObjectForKey:key];
+		// else: the file is there but couldn't be read; keep the last good copy.
 	}
 }

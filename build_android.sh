@@ -296,6 +296,7 @@ if [ "$DO_RUN" = true ]; then
     echo "=== 5. Installing and Launching on All Devices ==="
 
     # Get the list of fully connected devices, skipping the header and offline entries.
+    LAUNCHED=0
     while read -r DEVICE_SERIAL DEVICE_STATE _; do
         if [ "$DEVICE_STATE" != "device" ]; then
             continue
@@ -308,5 +309,12 @@ if [ "$DO_RUN" = true ]; then
         echo "    Launching Activity..."
         adb -s "$DEVICE_SERIAL" shell am start -n "$GAME_IDENTIFIER/org.libsdl.app.SDLActivity"
         echo "--> Done with $DEVICE_SERIAL"
+        LAUNCHED=$((LAUNCHED + 1))
     done < <(adb devices | tail -n +2)
+
+    # The device seen earlier may have gone away or offline since.
+    if [ "$LAUNCHED" -eq 0 ]; then
+        echo "Error: no connected device received the APK."
+        exit 1
+    fi
 fi
